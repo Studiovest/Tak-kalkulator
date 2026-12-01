@@ -11,11 +11,12 @@ Appen kjører helt i nettleseren (PC, nettbrett, mobil). Ingen innlogging, ingen
 ## Slik bruker du den
 
 1. **Skriv adressen** i søkefeltet og velg riktig treff. Taket måles automatisk.
-2. **Feil bygg?** Klikk rett på riktig tak i kartet (garasje, anneks, nabohus).
-3. **Bygget mangler i kartet?** Trykk *Tegn omriss*, klikk rundt takkanten, og trykk *Mål tegnet tak*.
-4. **Priser:** Trykk *Endre priser* og legg inn deres egne priser. De lagres i nettleseren.
-5. **Tilbud:** *Skriv ut tilbud* gir en ferdig side med firmahode, kart, mål og pris (velg «Lagre som PDF» for å sende på e-post).
-6. **Del lenke:** Lenken åpner nøyaktig samme tak igjen, f.eks. for kollegaen.
+2. **Velg hva som skal med** under *Bygningsdeler*: hovedtak, tilbygg, garasje/uthus og lave flate deler (terrasse, veranda, carport) vises hver for seg med areal. Kryss av det kunden skal ha gjort – tall, kart, 3D og pris oppdateres med en gang. Grå deler i kartet er ikke med; klikk på dem for å ta dem med.
+3. **Feil bygg?** Klikk rett på riktig tak i kartet.
+4. **Bygget mangler i kartet?** Trykk *Tegn omriss*, klikk rundt takkanten, og trykk *Mål tegnet tak*.
+5. **Priser:** Trykk *Endre priser* og legg inn deres egne priser. De lagres i nettleseren.
+6. **Tilbud:** *Skriv ut tilbud* gir en ferdig side med firmahode, kart, mål og pris (velg «Lagre som PDF» for å sende på e-post).
+7. **Del lenke:** Lenken åpner nøyaktig samme tak igjen, f.eks. for kollegaen.
 
 ## Tilbud og dokumenter
 
@@ -78,12 +79,14 @@ window.TAK_CONFIG = {
 ## Hvordan det regnes ut
 
 1. **Adresse → koordinat:** Kartverkets Adresse-API.
-2. **Bygningsomriss:** OpenStreetMap (Overpass API). Brukes bare til å finne riktig bygg; selve takkanten måles i laserdata, slik at utstikk kommer med.
-3. **Laserdata:** Kartverkets Høydedata – digital overflatemodell (DOM) i **0,25 m oppløsning** (reserve: 1 m), og terrengmodell (DTM) 1 m for bakkenivå.
-4. **Takflater:** For hver 25 × 25 cm-celle tilpasses et lokalt plan i to skalaer. Celler med lik normalvektor vokser sammen til takflater (regionvekst), med etterfølgende oppløsning av smale mellomflater langs møner, sammenslåing av koplanare flater og ny tilpasning med minste kvadraters metode på flatens indre celler.
-5. **Takkant:** Plasseres med subpiksel-presisjon der høyden faller til halvparten av takets lokale høyde over bakken (konturlinje, «marching squares»).
-6. **Areal per flate:** projisert areal ÷ cos(takvinkel). Retning korrigeres for meridiankonvergens (UTM → sann nord).
-7. **Kanter og linjer:** Takfot/gavl/toppkant fra flatens fallretning mot takkanten; møne/grat/kilrenne fra skjæringslinjen mellom naboflater.
+2. **Eiendomsgrense:** Kartverkets Eiendom-API (matrikkelen) gir tomtegrensen for adressen. Bare tak innenfor eiendommen måles. Deler et bygg tak med naboeiendommen (tomannsbolig, rekkehus), kuttes taket ved grensen. Gul stiplet linje i kartet.
+3. **Bygningsomriss:** OpenStreetMap (Overpass API), når det finnes. Brukes bare til å finne hovedbygget; selve takkanten måles i laserdata, slik at utstikk kommer med.
+4. **Laserdata:** Kartverkets Høydedata – digital overflatemodell (DOM) i **0,25 m oppløsning** (reserve: 1 m), og terrengmodell (DTM) 1 m for bakkenivå.
+5. **Takflater:** For hver 25 × 25 cm-celle tilpasses et lokalt plan i to skalaer. Celler med lik normalvektor vokser sammen til takflater (regionvekst), med etterfølgende oppløsning av smale mellomflater langs møner, sammenslåing av koplanare flater og ny tilpasning med minste kvadraters metode på flatens indre celler.
+6. **Bygningsdeler:** Flater som møtes i møne, grat eller kilrenne hører til samme del. Et høydesprang (vegg mellom nivåer) skiller deler. Et skrått tak som drenerer ned mot en flat flate regnes som sprang, så en terrasse under takfoten blir egen del. Lave flate deler inntil huset og frittstående bygg er ikke med som standard.
+7. **Takkant:** Plasseres med subpiksel-presisjon der høyden faller til halvparten av takets lokale høyde over bakken (konturlinje, «marching squares»).
+8. **Areal per flate:** projisert areal ÷ cos(takvinkel). Retning korrigeres for meridiankonvergens (UTM → sann nord).
+9. **Kanter og linjer:** Takfot/gavl/toppkant fra flatens fallretning mot takkanten; møne/grat/kilrenne fra skjæringslinjen mellom naboflater.
 
 ### Nøyaktighet
 
@@ -98,6 +101,8 @@ Kjør selv: `node test/synthetic.test.js`
 
 - Laserdata er fra siste skanning av området. Nye bygg eller nye tak kan mangle – appen sier fra når laserdata ikke viser noe bygg.
 - Trær som henger over taket skjuler taket under. Arealet tas med, men flaten varsles.
+- Om en lav del er terrasse, carport eller et ekte tak, avgjøres ut fra høyde og helning. Sjekk listen over bygningsdeler og kryss av riktig.
+- Eiendomsgrensene i matrikkelen har varierende nøyaktighet. Små avvik ved tomtegrensen påvirker bare bygg som står helt inntil grensen.
 - Takterrasser, glasstak og svært små detaljer (pipe, lufting) måles ikke separat.
 - Sikringsgrensene (6° skrått tak, 2,0 m fallhøyde) er hentet fra *Sikring ved arbeid på tak – minimumskrav* (BNL, Fellesforbundet og Arbeidstilsynet). Kontroller alltid på stedet.
 
