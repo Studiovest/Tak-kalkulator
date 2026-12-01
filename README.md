@@ -17,6 +17,32 @@ Appen kjører helt i nettleseren (PC, nettbrett, mobil). Ingen innlogging, ingen
 5. **Tilbud:** *Skriv ut tilbud* gir en ferdig side med firmahode, kart, mål og pris (velg «Lagre som PDF» for å sende på e-post).
 6. **Del lenke:** Lenken åpner nøyaktig samme tak igjen, f.eks. for kollegaen.
 
+## Tilbud og dokumenter
+
+Etter at taket er målt: trykk **Lag tilbud med vilkår og skjemaer**. Tilbudet åpnes i **Tilbud**-portalen (https://studiovest.github.io/Tak-kalkulator/portal.html), ferdig utfylt med takmål og priser.
+
+- **Oversikt:** åpne tilbud, tilbud som venter på svar, vunnet i år, utførte jobber og treffprosent. Filtrer på status og søk på kunde eller adresse.
+- **Redigering:** kunde (privat eller bedrift), prislinjer, rabatt, fastpris eller prisoverslag, arbeidsbeskrivelse og forutsetninger. Alt lagres automatisk, og dokumentene oppdateres mens du skriver.
+- **Status:** Utkast → Sendt → Akseptert → Utført (eller Tapt), med historikk.
+- **Send på e-post** åpner e-postprogrammet med ferdig tekst. Legg ved tilbudspakken som PDF.
+- **Skriv ut tilbudspakke** gir tilbud, alminnelige vilkår, angrerett med angreskjema (privatkunder) og akseptskjema i én utskrift. Velg «Lagre som PDF».
+- **Demodata:** portalen starter med seks eksempeltilbud. Fjern dem med «Fjern demodata».
+
+Tilbudene lagres i nettleseren på maskinen de lages på. Skal begge bruke samme liste fra hver sin telefon, må portalen kobles til en database (f.eks. Supabase) – si fra, så kan det bygges.
+
+### Dokumentene
+
+| Dokument | Hva det gjør for dere |
+|---|---|
+| Alminnelige vilkår | Kundens opplysningsplikt, eksisterende skader, gamle takstein, normale virkninger av behandlingen, ansvarsbegrensning for bedriftskunder, reklamasjon, vær, betaling og tvister |
+| Befaringsrapport | Dokumenterer takets tilstand med bilder **før** oppstart. Dette er det viktigste vernet mot krav om skader som fantes fra før |
+| Angrerett og angreskjema | Påkrevd når avtale med privatkunde inngås hjemme hos kunden eller på e-post/telefon. Mangler skjemaet, forlenges angrefristen med 12 måneder, og dere risikerer å ikke få betalt |
+| Aksept av tilbud | Kundens signatur, og uttrykkelig ønske om oppstart før angrefristen er ute |
+| Ferdigmelding | Overlevering: kunden har sett over arbeidet, og eventuelle merknader noteres der og da |
+| Personvernerklæring | Hvordan kundeopplysninger og bilder behandles |
+
+**Viktig:** Overfor privatkunder gjelder håndverkertjenesteloven, og den kan ikke avtales bort til skade for kunden. Ansvar for skade dere forårsaker ved uaktsomhet kan derfor ikke fraskrives. Vernet ligger i befaringsrapport med bilder, kundens opplysningsplikt, tydelige forutsetninger og **ansvarsforsikring**. Få malene gjennomgått av advokat eller bransjeforening før bruk.
+
 ## Gjør den til deres egen
 
 Åpne `js/config.js` (rett i GitHub: trykk på fila → blyant-ikonet), fyll inn firmanavn, telefon, e-post og org.nr., og lagre («Commit changes»). Etter et minutt vises navnet i appen og på alle utskrevne tilbud.
@@ -29,6 +55,9 @@ window.TAK_CONFIG = {
   epost: 'post@firma.no',
   orgnr: '999 999 999',
   nettside: 'www.firma.no',
+  adresse: 'Sjøgata 1, 5400 Stord',
+  kontaktperson: 'Navn Navnesen',
+  forsikring: 'Forsikringsselskap, polise 123456',
   tilbudGyldigDager: 30,
 };
 ```
