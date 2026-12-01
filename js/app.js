@@ -328,7 +328,7 @@
       ['Andel målt på plane flater', `${fmt(res.planarShare * 100, 0)} %`],
       ['Usikkerhet takareal (95 %)', `± ${fmt(2 * res.sigArea, 1)} m²`],
     ].map(([k, v]) => `<dt>${k}</dt><dd><small>${v}</small></dd>`).join('');
-    $('rWarnings').innerHTML = res.warnings.map((w) => `<li>${esc(w)}</li>`).join('');
+    $('rWarnings').innerHTML = res.warnings.map((w) => `<li>${esc(w)}</li>`).join('') + '<li class="info">Målingen bygger på laserdata. Flyfoto og kart i bakgrunnen kan være eldre, så nye eller ombygde hus kan se feilplassert ut der. Slå på «Laser-relieff» i kartmenyen for å se taket slik laseren målte det.</li>';
 
     renderPrintHead();
     $('welcome').hidden = true;

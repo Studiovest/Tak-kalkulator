@@ -48,25 +48,30 @@
   async function searchAddress(q, signal) {
     q = q.trim();
     if (q.length < 3) return [];
-    const params = new URLSearchParams({ sok: q, fuzzy: 'true', treffPerSide: '8', utkoordsys: '25833', asciiKompatibel: 'true' });
-    let r = await fetchT(`${ADDR}/sok?${params}`, { signal }, 15000);
-    if (!r.ok) throw new Error('Adressesøket svarte ikke (' + r.status + ')');
-    let j = await r.json();
-    if (!j.adresser || !j.adresser.length) {
-      // prøv med jokertegn for delvis skrevet adresse
-      params.set('sok', q + '*');
-      r = await fetchT(`${ADDR}/sok?${params}`, { signal }, 15000);
-      if (r.ok) j = await r.json();
-    }
+    const plain = q.replace(/,/g, ' ').replace(/\s+/g, ' ').trim();
+    const ask = async (text, fuzzy) => {
+      const params = new URLSearchParams({ sok: text, fuzzy: fuzzy ? 'true' : 'false', treffPerSide: '10', utkoordsys: '25833', asciiKompatibel: 'true' });
+      const r = await fetchT(`${ADDR}/sok?${params}`, { signal }, 15000);
+      if (!r.ok) throw new Error('Adressesøket svarte ikke (' + r.status + ')');
+      return (await r.json()).adresser || [];
+    };
+    // Eksakt søk først, deretter delvis skrevet (*), og til sist uskarpt søk for skrivefeil
+    let found = await ask(plain, false);
+    if (!found.length) found = await ask(q.split(',')[0].trim() + '*', false);
+    const streetNo = (plain.match(/^(.*?\d+\s?[a-zA-Z]?)(?=\s|$)/) || [])[1];
+    if (!found.length && streetNo && streetNo !== plain) found = await ask(streetNo, false);
+    if (!found.length) found = await ask(plain, true);
+    const j = { adresser: found };
     const list = (j.adresser || []).filter((a) => a.representasjonspunkt).map(mapAddr);
-    const parts = q.toLowerCase().split(',').map((t) => t.trim()).filter(Boolean);
-    const street = parts[0] || '';
-    const place = parts.slice(1).join(' ');
+    const lowerQ = q.toLowerCase();
+    const street = ((lowerQ.split(',')[0] || '').match(/^(.*?\d+\s?[a-zæøå]?)(?=\s|$)/) || [, lowerQ.split(',')[0]])[1].trim();
+    const placeTokens = lowerQ.replace(street, ' ').split(/[\s,]+/).filter((t) => t.length > 2);
     const score = (a) => {
       let s = 0;
-      if (a.label.toLowerCase() === street) s -= 10;
-      else if (a.label.toLowerCase().startsWith(street)) s -= 2;
-      if (place && (a.sub.toLowerCase().includes(place) || place.split(/\s+/).some((t) => t.length > 2 && a.sub.toLowerCase().includes(t)))) s -= 5;
+      const l = a.label.toLowerCase();
+      if (l === street) s -= 10;
+      else if (l.startsWith(street)) s -= 2;
+      if (placeTokens.length && placeTokens.every((t) => a.sub.toLowerCase().includes(t))) s -= 6;
       return s;
     };
     return list.map((a, i) => [a, score(a), i]).sort((p, r) => p[1] - r[1] || p[2] - r[2]).map((x) => x[0]);
@@ -107,11 +112,11 @@
   }
 
   async function osmBuildings(lat, lon, radius = 70) {
-    const q = `[out:json][timeout:15];(way["building"](around:${radius},${lat},${lon});relation["building"]["type"="multipolygon"](around:${radius},${lat},${lon}););out geom;`;
+    const q = `[out:json][timeout:7];(way["building"](around:${radius},${lat},${lon});relation["building"]["type"="multipolygon"](around:${radius},${lat},${lon}););out geom;`;
     // Alle speil spørres samtidig; første gyldige svar vinner, resten avbrytes.
     const ctl = new AbortController();
     const attempt = async (ep) => {
-      const r = await fetchT(ep, { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, signal: ctl.signal }, 15000);
+      const r = await fetchT(ep, { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, signal: ctl.signal }, 7000);
       if (!r.ok) throw new Error('Overpass ' + r.status);
       const j = await r.json();
       if (!j || !Array.isArray(j.elements)) throw new Error('Ugyldig svar');
