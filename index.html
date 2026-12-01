@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="nb">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0E2A47">
+  <title>Tak-kalkulator</title>
+  <meta name="description" content="Skriv inn en adresse og få faktisk takareal, takvinkel, takrenner og pristilbud – målt fra Kartverkets laserdata.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230E2A47'/%3E%3Cpath d='M12 34 32 16l20 18' fill='none' stroke='%23FF6A13' stroke-width='6' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M12 46c5 0 5-4 10-4s5 4 10 4 5-4 10-4 5 4 10 4' fill='none' stroke='%2327B4D8' stroke-width='4' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="preload" href="fonts/barlow-condensed-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="vendor/leaflet.css">
+  <link rel="stylesheet" href="css/style.css">
+  <script src="js/config.js"></script>
+</head>
+<body>
+  <header class="bridge">
+    <a class="brand" href="./" aria-label="Til start">
+      <svg class="mark" viewBox="0 0 64 64" aria-hidden="true"><path d="M10 34 32 14l22 20" fill="none" stroke="var(--signal)" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/><path d="M10 47c5.5 0 5.5-4 11-4s5.5 4 11 4 5.5-4 11-4 5.5 4 11 4" fill="none" stroke="var(--chart)" stroke-width="4" stroke-linecap="round"/></svg>
+      <span class="brandText"><b id="brandName">Tak-kalkulator</b><small id="brandTag"></small></span>
+    </a>
+    <div class="search" role="search">
+      <svg class="sicon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="m20 20-3.5-3.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+      <input id="q" type="search" autocomplete="off" spellcheck="false" placeholder="Adresse, f.eks. Storgata 12, Bergen" aria-label="Adresse" aria-controls="suggest" aria-autocomplete="list">
+      <button id="go" class="btn signal" type="button">Mål taket</button>
+      <ul id="suggest" class="suggest" role="listbox" hidden></ul>
+    </div>
+    <button id="settingsBtn" class="iconbtn" type="button" title="Priser og innstillinger" aria-label="Priser og innstillinger">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="16" cy="7" r="2.3" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="10" cy="17" r="2.3" fill="none" stroke="currentColor" stroke-width="2"/></svg>
+    </button>
+  </header>
+
+  <!-- Utskriftshode (tilbud) -->
+  <div class="printhead" id="printHead"></div>
+
+  <main class="layout">
+    <section class="mapwrap" aria-label="Kart">
+      <div id="map"></div>
+      <div class="maptools">
+        <button id="drawBtn" class="btn chip-btn" type="button" title="Tegn omrisset selv hvis bygget mangler eller blir feil">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16v4Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
+          Tegn omriss
+        </button>
+        <button id="drawDone" class="btn chip-btn signal" type="button" hidden>Mål tegnet tak</button>
+        <button id="drawUndo" class="btn chip-btn" type="button" hidden>Angre punkt</button>
+        <button id="drawCancel" class="btn chip-btn" type="button" hidden>Avbryt</button>
+      </div>
+      <div id="hint" class="hint">Søk etter adressen, eller klikk rett på et tak i kartet</div>
+      <div id="legend" class="legend" hidden>
+        <div><i class="ln eave"></i>Takrenne / takfot</div>
+        <div><i class="ln ridge"></i>Møne</div>
+        <div><i class="ln hip"></i>Grat</div>
+        <div><i class="ln valley"></i>Kilrenne</div>
+        <div><i class="ln gable"></i>Gavl / vindski</div>
+      </div>
+    </section>
+
+    <aside class="panel" id="panel">
+      <!-- Instrumentpanel -->
+      <section class="console" id="console" aria-live="polite">
+        <div class="consoleTop">
+          <div>
+            <div class="where" id="cWhere">Klar til å måle</div>
+            <div class="whereSub" id="cWhereSub">Skriv adressen øverst, eller klikk på et tak i kartet.</div>
+          </div>
+          <div class="roofType" id="cType" hidden></div>
+        </div>
+        <div class="readouts">
+          <div class="primary">
+            <div class="rlabel">Takareal, faktisk flate</div>
+            <div class="rval"><span id="cArea">–</span><span class="unit">m²</span></div>
+            <div class="rsub" id="cAreaSub">Skråflate inkludert utstikk</div>
+          </div>
+          <div class="gauge">
+            <div id="clino"></div>
+            <div class="gval"><span id="cPitch">–</span><span class="unit">°</span></div>
+            <div class="rsub" id="cPitchSub">Takvinkel</div>
+          </div>
+          <div class="gauge rosewrap">
+            <div id="rose"></div>
+            <div class="rsub">Fallretning per flate</div>
+          </div>
+        </div>
+        <div class="strip" id="cStrip">
+          <div><span>Grunnflate</span><b id="sFoot">–</b></div>
+          <div><span>Takrenner</span><b id="sGutter">–</b></div>
+          <div><span>Fallhøyde takfot</span><b id="sFall">–</b></div>
+          <div><span>Mønehøyde</span><b id="sRidge">–</b></div>
+        </div>
+        <div class="consoleProgress" id="progress" hidden>
+          <div class="radar" aria-hidden="true"></div>
+          <ol id="steps"></ol>
+        </div>
+      </section>
+
+      <div id="error" class="notice error" hidden></div>
+
+      <!-- Startvisning -->
+      <section id="welcome" class="sheet">
+        <h2>Slik fungerer det</h2>
+        <ol class="howto">
+          <li><b>Skriv adressen.</b> Bygget hentes automatisk fra kartet.</li>
+          <li><b>Taket måles</b> fra Kartverkets laserskanning: hver flate, vinkel, retning og takrenne.</li>
+          <li><b>Pristilbudet</b> regnes ut med deres egne priser, klart til utskrift.</li>
+        </ol>
+        <p class="muted small">Feil bygg? Klikk på riktig tak i kartet. Mangler bygget, bruk Tegn omriss.</p>
+        <div id="history" hidden>
+          <h2>Siste oppdrag</h2>
+          <ul class="history" id="historyList"></ul>
+        </div>
+      </section>
+
+      <!-- Resultat -->
+      <div id="result" hidden>
+        <section class="sheet">
+          <div class="sheetHead">
+            <h2>Takflater</h2>
+            <button id="toggle3d" class="btn ghost small" type="button" aria-pressed="false">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 3 8l9 5 9-5-9-5Zm-9 5v8l9 5m0-8v8l9-5V8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+              3D-modell
+            </button>
+          </div>
+          <div id="view3dWrap" class="view3d" hidden><canvas id="view3d" aria-label="3D-modell av taket"></canvas><div class="v3hint">Dra for å rotere, rull for zoom</div></div>
+          <div class="tablewrap">
+            <table class="facets">
+              <thead><tr><th>Flate</th><th>Fallretning</th><th class="num">Vinkel</th><th class="num">Areal</th><th class="num">Takrenne</th></tr></thead>
+              <tbody id="rFacets"></tbody>
+              <tfoot id="rFacetsFoot"></tfoot>
+            </table>
+          </div>
+          <div class="dirbar" id="rDirs" aria-label="Areal fordelt på himmelretning"></div>
+          <div class="dirlegend" id="rDirsLegend"></div>
+        </section>
+
+        <section class="sheet">
+          <h2>Lengder og høyder</h2>
+          <dl class="kv" id="rMeasures"></dl>
+        </section>
+
+        <section class="sheet" id="safetyCard">
+          <h2>Sikkerhet på taket</h2>
+          <div id="rSafety"></div>
+        </section>
+
+        <section class="sheet quote">
+          <div class="sheetHead">
+            <h2>Pristilbud</h2>
+            <button class="btn ghost small" type="button" id="editPrices">Endre priser</button>
+          </div>
+          <div class="services" id="services"></div>
+          <table class="price"><tbody id="rPrice"></tbody></table>
+          <p class="muted small" id="priceNote"></p>
+        </section>
+
+        <section class="sheet">
+          <h2>Målegrunnlag</h2>
+          <dl class="kv" id="rQuality"></dl>
+          <ul class="warn" id="rWarnings"></ul>
+        </section>
+
+        <div class="actions">
+          <button class="btn signal" id="printBtn" type="button">Skriv ut tilbud</button>
+          <button class="btn ghost" id="shareBtn" type="button">Del lenke</button>
+          <button class="btn ghost" id="copyBtn" type="button">Kopier tekst</button>
+          <button class="btn ghost" id="csvBtn" type="button">Last ned CSV</button>
+        </div>
+      </div>
+
+      <footer class="credits">
+        Laserdata og kart © <a href="https://www.kartverket.no/" target="_blank" rel="noopener">Kartverket</a> (CC BY 4.0).
+        Bygninger © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>-bidragsytere.
+        Flyfoto © Esri, Maxar, Earthstar Geographics.
+      </footer>
+    </aside>
+  </main>
+
+  <dialog id="settings" aria-labelledby="settingsTitle">
+    <form method="dialog" class="settingsForm">
+      <h2 id="settingsTitle">Priser og innstillinger</h2>
+      <p class="muted small">Lagres i denne nettleseren. Tallene som står der fra start er eksempler – legg inn deres egne.</p>
+      <fieldset>
+        <legend>Priser eks. mva</legend>
+        <label>Takvask <span><input type="number" step="1" min="0" name="pWash" inputmode="decimal"> kr/m²</span></label>
+        <label>Mose- og algebehandling <span><input type="number" step="1" min="0" name="pMoss" inputmode="decimal"> kr/m²</span></label>
+        <label>Rens av takrenner <span><input type="number" step="1" min="0" name="pGutter" inputmode="decimal"> kr/m</span></label>
+        <label>Oppstart og rigg <span><input type="number" step="50" min="0" name="pStart" inputmode="decimal"> kr</span></label>
+        <label>Minstepris per jobb <span><input type="number" step="100" min="0" name="pMin" inputmode="decimal"> kr</span></label>
+      </fieldset>
+      <fieldset>
+        <legend>Tillegg</legend>
+        <label>Bratt tak fra <span><input type="number" step="1" min="0" max="80" name="steepDeg" inputmode="decimal"> °</span></label>
+        <label>Tillegg for bratt tak <span><input type="number" step="1" min="0" name="steepPct" inputmode="decimal"> %</span></label>
+        <label>Høyt tak fra fallhøyde <span><input type="number" step="0.5" min="0" name="highM" inputmode="decimal"> m</span></label>
+        <label>Tillegg for høyt tak <span><input type="number" step="1" min="0" name="highPct" inputmode="decimal"> %</span></label>
+      </fieldset>
+      <fieldset>
+        <legend>Forbruk og tid</legend>
+        <label>Dekning, ferdig blandet middel <span><input type="number" step="0.5" min="0.1" name="coverage" inputmode="decimal"> m²/l</span></label>
+        <label>Andel konsentrat i blandingen <span><input type="number" step="1" min="0" max="100" name="concPct" inputmode="decimal"> %</span></label>
+        <label>Arbeidstempo <span><input type="number" step="1" min="1" name="capacity" inputmode="decimal"> m²/t</span></label>
+      </fieldset>
+      <fieldset>
+        <legend>Merverdiavgift</legend>
+        <label>Mva-sats <span><input type="number" step="1" min="0" name="vat" inputmode="decimal"> %</span></label>
+        <label class="row"><input type="checkbox" name="showVat"> Vis priser inkl. mva</label>
+      </fieldset>
+      <div class="dialogActions">
+        <button type="button" class="btn ghost" id="resetSettings">Tilbakestill</button>
+        <div>
+          <button type="button" class="btn ghost" id="closeSettings">Lukk</button>
+          <button type="submit" class="btn signal" value="save">Lagre priser</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" hidden></div>
+
+  <script src="vendor/leaflet.js"></script>
+  <script src="js/utm.js"></script>
+  <script src="js/tiff.js"></script>
+  <script src="js/roof-engine.js"></script>
+  <script src="js/data.js"></script>
+  <script src="js/view3d.js"></script>
+  <script src="js/instruments.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
