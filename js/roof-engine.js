@@ -1224,7 +1224,10 @@
     // Tilknyttet hoveddelen: direkte, eller via andre tilknyttede deler som selv er tak (ikke via lave,
     // flate deler som terrasser eller hekker – ellers kan nabohus kobles på).
     const mainEave = mainPart ? mainPart.eaveHeight : 3;
-    const lowFlat = (p2) => p2.flat && (mainPart && !mainPart.flat ? p2.medHeight < mainEave + 0.3 : p2.medHeight < Math.max(1.5, mainEave - 0.8));
+    // Lav del inntil huset: flat (≤ 8°) under takfothøyden, eller lav helning (≤ 12°) minst 1 m under takfoten.
+    const lowFlat = (p2) => (mainPart && !mainPart.flat)
+      ? (p2.flat && p2.medHeight < mainEave + 0.3) || (p2.pitch <= 12 && p2.medHeight < mainEave - 1.0)
+      : p2.pitch <= 12 && p2.medHeight < Math.max(1.5, mainEave - 0.8);
     const rawById = new Map(partsRaw.map((p2) => [p2.pid, p2]));
     const attachedSet = new Set([mainPid]);
     const qq = [mainPid];
@@ -1240,7 +1243,7 @@
       let kind, label, on;
       if (p2.isMain) { kind = 'main'; label = 'Hovedtak'; on = true; }
       else if (attachedSet.has(p2.pid)) {
-        if (lowFlat(p2)) { kind = 'terrace'; label = 'Flat del lavere enn takfoten (terrasse, veranda, carport eller flatt tilbygg)'; on = false; }
+        if (lowFlat(p2)) { kind = 'terrace'; label = p2.flat ? 'Flat del lavere enn takfoten (terrasse, veranda, carport eller flatt tilbygg)' : 'Lav del inntil huset (terrasse, carport eller tilbygg med lavt tak)'; on = false; }
         else { kind = 'annex'; label = p2.flat ? 'Tilbygg med flatt tak' : 'Tilbygg, ark eller lavere takdel'; on = true; }
       } else if (p2.area < 60) { kind = 'outbuilding'; label = property ? 'Garasje / uthus' : 'Garasje / uthus (kan høre til naboen)'; on = false; }
       else { kind = 'building'; label = property ? 'Annen bygning på tomta' : 'Annen bygning i nærheten'; on = false; }
