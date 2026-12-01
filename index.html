@@ -8,9 +8,9 @@
   <meta name="description" content="Skriv inn en adresse og få faktisk takareal, takvinkel, takrenner og pristilbud – målt fra Kartverkets laserdata.">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230E2A47'/%3E%3Cpath d='M12 34 32 16l20 18' fill='none' stroke='%23FF6A13' stroke-width='6' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M12 46c5 0 5-4 10-4s5 4 10 4 5-4 10-4 5 4 10 4' fill='none' stroke='%2327B4D8' stroke-width='4' stroke-linecap='round'/%3E%3C/svg%3E">
   <link rel="preload" href="fonts/barlow-condensed-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="vendor/leaflet.css?v=6">
-  <link rel="stylesheet" href="css/style.css?v=6">
-  <script src="js/config.js?v=6"></script>
+  <link rel="stylesheet" href="vendor/leaflet.css?v=7">
+  <link rel="stylesheet" href="css/style.css?v=7">
+  <script src="js/config.js?v=7"></script>
 </head>
 <body>
   <header class="bridge has-search">
@@ -56,6 +56,7 @@
         <div><i class="ln hip"></i>Grat</div>
         <div><i class="ln valley"></i>Kilrenne</div>
         <div><i class="ln gable"></i>Gavl / vindski</div>
+        <div id="legendProp" hidden><i class="ln prop"></i>Eiendomsgrense</div>
       </div>
     </section>
 
@@ -98,6 +99,13 @@
       </section>
 
       <div id="error" class="notice error" hidden></div>
+
+      <!-- Bygningsdeler -->
+      <section class="sheet parts" id="partsCard" hidden>
+        <div class="sheetHead"><h2>Bygningsdeler</h2><span class="muted small" id="propLabel"></span></div>
+        <ul class="partlist" id="partList"></ul>
+        <p class="muted small">Kryss av det som skal være med. Grå deler i kartet er ikke med – klikk på dem for å ta dem med.</p>
+      </section>
 
       <!-- Startvisning -->
       <section id="welcome" class="sheet">
@@ -221,15 +229,15 @@
 
   <div id="toast" class="toast" role="status" hidden></div>
 
-  <script src="vendor/leaflet.js?v=6"></script>
+  <script src="vendor/leaflet.js?v=7"></script>
   <script>window.L || document.write('<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"><script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"><\/script>');</script>
-  <script src="js/utm.js?v=6"></script>
-  <script src="js/tiff.js?v=6"></script>
-  <script src="js/roof-engine.js?v=6"></script>
-  <script src="js/data.js?v=6"></script>
-  <script src="js/view3d.js?v=6"></script>
-  <script src="js/instruments.js?v=6"></script>
-  <script src="js/offers.js?v=6"></script>
-  <script src="js/app.js?v=6"></script>
+  <script src="js/utm.js?v=7"></script>
+  <script src="js/tiff.js?v=7"></script>
+  <script src="js/roof-engine.js?v=7"></script>
+  <script src="js/data.js?v=7"></script>
+  <script src="js/view3d.js?v=7"></script>
+  <script src="js/instruments.js?v=7"></script>
+  <script src="js/offers.js?v=7"></script>
+  <script src="js/app.js?v=7"></script>
 </body>
 </html>

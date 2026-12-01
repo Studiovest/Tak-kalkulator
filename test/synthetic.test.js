@@ -140,7 +140,56 @@ cases.push((() => {
 // 9. Valmtak ved lav punkttetthet (2 pkt/m², 5 cm støy)
 cases.push(Object.assign({}, cases[1], { name: 'Valmtak 22° lav tetthet', density: 2, noise: 0.05 }));
 
+// ---------- Scenarier fra brukertest: terrasse, garasje, tomannsbolig, nabohus ----------
+function rect(toWorld, u0, v0, u1, v1) { return [[u0, v0], [u1, v0], [u1, v1], [u0, v1], [u0, v0]].map(([u, v]) => toWorld(u, v)); }
+const gable = (L, W, o, th, du = 0, dv = 0) => (u, v) => (Math.abs(u - du) <= L / 2 + o && Math.abs(v - dv) <= W / 2 + o) ? (W / 2 - Math.abs(v - dv)) * Math.tan(th) : null;
+const GABLE_TRUTH = (12 + 1) * (9 + 1) / Math.cos(30 * D);
+const scenarios = [
+  {
+    name: 'Saltak + hevet terrasse m/rekkverk',
+    roofFn: gable(12, 9, 0.5, 30 * D),
+    // terrasse 2,4 m over bakken (lavere enn takfot 2,7 m), sørsiden, 4 m dyp, rekkverk og møbler
+    extras: [(u, v) => {
+      if (u < -5 || u > 5 || v > -4.5 || v < -8.5) return null;
+      const rail = (v < -8.35 || u < -4.85 || u > 4.85) ? 1.0 : 0;
+      const furn = (Math.hypot(u - 1, v + 6.5) < 0.6) ? 0.75 : 0;
+      return 2.4 + rail + furn;
+    }],
+    eave: 3.0, propRect: [-15, -14, 15, 12], truth: GABLE_TRUTH, expectParts: ['main', 'terrace'],
+  },
+  {
+    name: 'Saltak + frittstående garasje',
+    roofFn: gable(12, 9, 0.5, 30 * D),
+    extras: [(u, v) => (u > 10 && u < 16 && v > -2 && v < 2) ? 2.7 : null],
+    eave: 3.0, propRect: [-15, -14, 19, 12], truth: GABLE_TRUTH, expectParts: ['main', 'outbuilding'],
+  },
+  {
+    name: 'Tomannsbolig, eiendomsgrense midt i',
+    roofFn: gable(20, 9, 0.5, 30 * D),
+    eave: 3.0, propRect: [-16, -12, 0, 12], seedUV: [-5, 0], truth: (10 + 0.5) * (9 + 1) / Math.cos(30 * D), expectParts: ['main'],
+  },
+  {
+    name: 'To nabohus 3 m fra hverandre, hekk imellom (uten eiendom)',
+    roofFn: (u, v) => { const a = gable(12, 9, 0.5, 30 * D)(u, v); if (a !== null) return a; return gable(12, 9, 0.5, 30 * D, 16, 0)(u, v); },
+    extras: [(u, v) => (u > 6.6 && u < 9.4 && Math.abs(v) < 6) ? 1.8 + 0.35 * Math.sin(u * 9) * Math.cos(v * 7) : null],
+    eave: 3.0, propRect: null, truth: GABLE_TRUTH, expectParts: ['main'],
+  },
+];
+
 let fails = 0;
+for (const sc0 of scenarios) {
+  const sc = makeScene({ res: 0.25, rot: 17 * D, roofFn: sc0.roofFn, extras: sc0.extras || [], eave: sc0.eave, density: 4, noise: 0.03, seed: 11, size: 48 });
+  const seed = sc0.seedUV ? sc.toWorld(sc0.seedUV[0], sc0.seedUV[1]) : [sc.E0, sc.N0];
+  const property = sc0.propRect ? [rect(sc.toWorld, ...sc0.propRect)] : null;
+  const r = RE.analyzeRoof({ dom: sc.dom, dtm: sc.dtm, footprint: null, property, seed });
+  if (!r.ok) { console.log('FEIL', sc0.name, r.error); fails++; continue; }
+  const kinds = r.parts.map((p) => p.kind + (p.on ? '✓' : '✗') + ' ' + p.area.toFixed(0) + 'm²');
+  const okArea = Math.abs(r.totalArea - sc0.truth) <= 2 * r.sigArea;
+  const okParts = sc0.expectParts.every((k) => r.parts.some((p) => p.kind === k)) && r.parts.filter((p) => p.on).every((p) => p.kind === 'main' || p.kind === 'annex');
+  if (!(okArea && okParts)) fails++;
+  console.log(`${okArea && okParts ? 'OK  ' : 'AVVIK'} ${sc0.name.padEnd(52)} valgt areal ${r.totalArea.toFixed(1)} (fasit ${sc0.truth.toFixed(1)}, ${((r.totalArea / sc0.truth - 1) * 100).toFixed(2)} %) ±${(2 * r.sigArea).toFixed(1)} | deler: ${kinds.join(', ')}${r.warnings.length ? ' | ' + r.warnings.join(' / ') : ''}`);
+}
+
 for (const tc of cases) {
   const sc = makeScene({ res: tc.res || 0.25, rot: tc.rot, roofFn: tc.roofFn, extras: tc.extras || [], eave: tc.eave || 3.0, density: tc.density || 4, noise: tc.noise || 0.03, seed: 7 });
   const fp = [rectRing(sc.toWorld, tc.L, tc.W)];

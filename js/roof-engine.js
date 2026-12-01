@@ -253,6 +253,8 @@
       keepBuffer: 0.75, // m rundt omriss for "innenfor"
       pointDensity: 2.0, // pkt/m² i laserskanningen (konservativ verdi for usikkerhet)
       edgeSigma: 0.05, // m: usikkerhet i takkantens posisjon (systematisk)
+      propBuffer: 1.0, // m utenfor eiendomsgrensen som tas med (unøyaktige grenser, takutstikk)
+      maxRadius: 35, // m rundt punktet når verken eiendom eller omriss finnes
     }, input.params || {});
 
     const { w, h, x0, y0, res } = dom;
@@ -287,28 +289,36 @@
     if (nanCount > N * 0.3) warnings.push('Mangler laserdata for deler av området.');
 
     // --- 2. analyseområde
-    const inside = new Uint8Array(N); // innenfor omriss
+    //  Med eiendomsgrense (teig): alt innenfor eiendommen (+ propBuffer) analyseres, slik at garasje/uthus
+    //  på samme tomt også blir funnet. Uten teig: bygningsomriss + buffer, eller en radius rundt punktet.
+    const property = input.property || null;
+    const inside = new Uint8Array(N); // innenfor bygningsomriss
     const nearIn = new Uint8Array(N); // innenfor omriss + keepBuffer
+    const inProp = new Uint8Array(N); // innenfor eiendommen (eksakt)
     const zone = new Uint8Array(N);
     const otherMask = new Uint8Array(N);
     const othersNear = others.filter(Boolean);
     for (let i = 0; i < N; i++) {
       const x = cx(i), y = cy(i);
+      let insFp = false, dFp = Infinity;
       if (footprint) {
-        const ins = inRings(x, y, footprint);
-        let d = 0;
-        if (!ins) d = distToRings(x, y, footprint);
-        if (ins) inside[i] = 1;
-        if (ins || d <= P.keepBuffer) nearIn[i] = 1;
-        if (ins || d <= P.buffer) zone[i] = 1;
-        if (!ins && zone[i]) {
-          for (const o of othersNear) if (inRings(x, y, o)) { otherMask[i] = 1; zone[i] = 0; break; }
-        }
+        insFp = inRings(x, y, footprint);
+        dFp = insFp ? 0 : distToRings(x, y, footprint);
+        if (insFp) inside[i] = 1;
+        if (dFp <= P.keepBuffer) nearIn[i] = 1;
+      }
+      if (property) {
+        const ip = inRings(x, y, property);
+        if (ip) inProp[i] = 1;
+        if (ip || distToRings(x, y, property) <= P.propBuffer) zone[i] = 1;
+      } else if (footprint) {
+        if (dFp <= P.buffer) zone[i] = 1;
+        if (!insFp && zone[i]) for (const o of othersNear) if (inRings(x, y, o)) { otherMask[i] = 1; zone[i] = 0; break; }
       } else {
-        zone[i] = 1;
+        zone[i] = !seed || Math.hypot(x - seed[0], y - seed[1]) <= P.maxRadius ? 1 : 0;
       }
     }
-    if (footprint) {
+    if (footprint && !property) {
       let fpCells = 0, fpHigh = 0;
       for (let i = 0; i < N; i++) if (inside[i]) { fpCells++; if (hgt[i] > P.minHeight) fpHigh++; }
       if (fpCells > 0 && fpHigh / fpCells < 0.3) {
@@ -356,20 +366,25 @@
     // støynivå fra lokal residual
     const resVals = [], resValsL = [];
     // Støynivå estimeres fra cellene på selve bygget når omriss finnes (trær rundt gir ellers for høy verdi)
+    // Utvalg: celler i omrisset, ellers nær punktet. Trær gir høy lokal residual; en lav persentil
+    // representerer de plane takflatene.
     let insideCand = 0;
     if (footprint) for (let i = 0; i < N; i++) if (cand[i] && inside[i]) insideCand++;
     const useInside = footprint && insideCand > 200;
+    const nearSeed = (i) => !seed || Math.hypot(cx(i) - seed[0], cy(i) - seed[1]) <= 12;
     for (let i = 0; i < N; i++) {
-      if (!cand[i] || (useInside && !inside[i])) continue;
+      if (!cand[i]) continue;
+      if (useInside ? !inside[i] : !nearSeed(i)) continue;
       if (isFinite(lres[i])) resVals.push(lres[i]);
       if (isFinite(lresL[i])) resValsL.push(lresL[i]);
     }
+    if (resVals.length < 20) for (let i = 0; i < N; i++) if (cand[i] && isFinite(lres[i])) { resVals.push(lres[i]); if (isFinite(lresL[i])) resValsL.push(lresL[i]); }
     if (resVals.length < 20) return { ok: false, error: 'For få laserpunkter på taket til å beregne.' };
-    const sigma = Math.max(0.01, percentile(resVals, 0.3));
-    const sigmaL = Math.max(0.01, percentile(resValsL.length ? resValsL : resVals, 0.3));
-    const seedTol = Math.min(0.15, Math.max(0.02, 1.5 * sigma));
-    const seedTolL = Math.min(0.2, Math.max(0.025, 1.5 * sigmaL));
-    const distTol = Math.min(0.3, Math.max(0.08, 4 * sigma));
+    const sigma = Math.max(0.01, percentile(resVals, 0.2));
+    const sigmaL = Math.max(0.01, percentile(resValsL.length ? resValsL : resVals, 0.2));
+    const seedTol = Math.min(0.12, Math.max(0.02, 1.5 * sigma));
+    const seedTolL = Math.min(0.15, Math.max(0.025, 1.5 * sigmaL));
+    const distTol = Math.min(res <= 0.5 ? 0.22 : 0.3, Math.max(0.08, 4 * sigma));
     const angTol = res <= 0.5 ? 8 : 12;
     const minCells = Math.max(8, Math.round((res <= 0.5 ? 1.0 : 3.0) / (res * res)));
 
@@ -614,75 +629,114 @@
     reassign(2);
     if (!regions.length) return { ok: false, error: 'Fant ingen plane takflater. Taket kan være dekket av vegetasjon, eller bygget mangler i laserdata.' };
 
-    // --- 6. velg flater som tilhører bygget
-    const selected = new Uint8Array(regions.length);
+    // --- 6. bygningsdeler
+    //  Flater som møtes i møne/grat/kilrenne (planene skjærer hverandre langs grensen) hører til samme
+    //  del. Sprang i høyde (vegg mellom nivåer) skiller deler: hovedtak, tilbygg, terrasse, garasje.
+    const gap = Math.max(1, Math.round(0.6 / res));
+    const rmsMax = Math.max(0.12, 3 * sigma);
+    const candReg = regions.map((r) => !!(r.plane && r.members.length >= minCells && r.plane.rms <= rmsMax));
+    const slopeOf = (k) => Math.hypot(regions[k].plane.a, regions[k].plane.b);
+    const pairs = new Map(); // "A:B" -> { near: antall, mis: [plan-avvik ved grensen] }
+    for (let i = 0; i < N; i++) {
+      const L = label[i];
+      if (L < 0 || !candReg[L]) continue;
+      const r0 = Math.floor(i / w), c0 = i % w;
+      for (let dr = 0; dr <= gap; dr++) for (let dc = -gap; dc <= gap; dc++) {
+        if (dr === 0 && dc <= 0) continue;
+        const r = r0 + dr, c = c0 + dc;
+        if (r >= h || c < 0 || c >= w) continue;
+        const j = r * w + c, M = label[j];
+        if (M < 0 || M === L || !candReg[M]) continue;
+        const key = L < M ? L + ':' + M : M + ':' + L;
+        let o = pairs.get(key);
+        if (!o) { o = { near: 0, mis: [], misGap: [] }; pairs.set(key, o); }
+        const pA = regions[L].plane, pB = regions[M].plane;
+        const mis = Math.abs((planeZ(pA, i) + planeZ(pA, j)) / 2 - (planeZ(pB, i) + planeZ(pB, j)) / 2);
+        if (Math.abs(dr) <= 1 && Math.abs(dc) <= 1) { o.near++; if (o.mis.length < 600) o.mis.push(mis); }
+        else if (o.misGap.length < 600) o.misGap.push(mis);
+      }
+    }
+    const parent = regions.map((_, k) => k);
+    const find = (k) => (parent[k] === k ? k : (parent[k] = find(parent[k])));
+    const touchPairs = [];
+    const regC = regions.map((r) => { let sx = 0, sy = 0; for (const m of r.members) { sx += cx(m); sy += cy(m); } return [sx / Math.max(1, r.members.length), sy / Math.max(1, r.members.length)]; });
+    const flatReg = (k) => slopeOf(k) <= Math.tan(6 / DEG);
+    const pitchedReg = (k) => slopeOf(k) >= Math.tan(10 / DEG);
+    for (const [key, o] of pairs) {
+      const [A, B] = key.split(':').map(Number);
+      const tanSum = slopeOf(A) + slopeOf(B);
+      let continuous;
+      if (o.mis.length >= 3) continuous = percentile(o.mis, 0.5) < Math.max(0.4, res * tanSum);
+      else continuous = o.misGap.length >= 3 && percentile(o.misGap, 0.5) < Math.max(0.4, 0.7 * tanSum);
+      // Et skrått tak som drenerer ned mot en flat flate (terrasse, veranda, carport) er et sprang, ikke en kilrenne.
+      if (continuous && ((flatReg(A) && pitchedReg(B)) || (flatReg(B) && pitchedReg(A)))) {
+        const fl = flatReg(A) ? A : B, pt = fl === A ? B : A;
+        const pl = regions[pt].plane, sl = slopeOf(pt);
+        const down = [-pl.a / sl, -pl.b / sl];
+        if ((regC[fl][0] - regC[pt][0]) * down[0] + (regC[fl][1] - regC[pt][1]) * down[1] > 0) continuous = false;
+      }
+      if (continuous) parent[find(A)] = find(B);
+      else if (o.near >= Math.max(4, Math.round(1.0 / res))) touchPairs.push([A, B]); // minst ~1 m felles grense
+    }
+    const partOfRegion = regions.map((_, k) => (candReg[k] ? find(k) : -1));
+    const partIds = Array.from(new Set(partOfRegion.filter((v) => v >= 0)));
+    const partInfo = new Map(partIds.map((pid) => [pid, { pid, regions: [], cells: 0, inProp: 0, inFp: 0, hs: [], slopeW: 0, rmsW: 0, sx: 0, sy: 0 }]));
+    regions.forEach((reg, k) => {
+      const pid = partOfRegion[k];
+      if (pid < 0) return;
+      const P2 = partInfo.get(pid);
+      P2.regions.push(k);
+      for (const m of reg.members) {
+        P2.cells++;
+        if (inProp[m]) P2.inProp++;
+        if (nearIn[m]) P2.inFp++;
+        if (P2.hs.length < 4000) P2.hs.push(hgt[m]);
+        P2.sx += cx(m); P2.sy += cy(m);
+      }
+      P2.slopeW += slopeOf(k) * reg.members.length;
+      P2.rmsW += reg.plane.rms * reg.members.length;
+    });
+    // hoveddel
+    let mainPid = -1;
     if (footprint) {
-      regions.forEach((r, k) => {
-        let inn = 0;
-        for (const m of r.members) if (nearIn[m]) inn++;
-        r.insideFrac = inn / r.members.length;
-        if (r.insideFrac >= 0.5) selected[k] = 1;
-      });
-    } else {
-      // fra klikkpunkt: nærmeste flate, deretter naboer via små gap
-      let sx = seed ? seed[0] : x0 + (w * res) / 2, sy = seed ? seed[1] : y0 - (h * res) / 2;
-      let bestK = -1, bd = Infinity;
-      regions.forEach((r, k) => {
-        for (const m of r.members) {
-          const d = Math.hypot(cx(m) - sx, cy(m) - sy);
-          if (d < bd) { bd = d; bestK = k; }
-        }
-      });
-      if (bestK < 0 || bd > 8) return { ok: false, error: 'Fant ikke noe tak der du klikket. Klikk midt på taket.' };
-      // naboskap med gap opptil ~0,6 m
-      const gap = Math.max(1, Math.round(0.6 / res));
-      const near = new Map();
-      for (let i = 0; i < N; i++) {
-        const L = label[i];
-        if (L < 0) continue;
-        const r0 = Math.floor(i / w), c0 = i % w;
-        for (let dr = -gap; dr <= gap; dr++) for (let dc = -gap; dc <= gap; dc++) {
-          const r = r0 + dr, c = c0 + dc;
-          if (r < 0 || r >= h || c < 0 || c >= w) continue;
-          const M = label[r * w + c];
-          if (M < 0 || M === L) continue;
-          if (!near.has(L)) near.set(L, new Set());
-          near.get(L).add(M);
-        }
-      }
-      const q = [bestK];
-      selected[bestK] = 1;
-      while (q.length) {
-        const k = q.pop();
-        for (const m of near.get(k) || []) if (!selected[m]) { selected[m] = 1; q.push(m); }
-      }
-      // Små flater som bare så vidt berører taket (typisk trekrone inntil hjørnet) tas ut:
-      // krever at minst 20 % av flatens kantceller ligger inntil andre valgte flater.
-      const largestSel = regions.reduce((m, r, k) => (selected[k] ? Math.max(m, r.members.length) : m), 0);
+      let best = 0;
+      for (const P2 of partInfo.values()) if (P2.inFp > best) { best = P2.inFp; mainPid = P2.pid; }
+    }
+    if (mainPid < 0 && seed) {
+      let bd = Infinity;
       regions.forEach((reg, k) => {
-        if (!selected[k] || k === bestK || reg.members.length >= largestSel * 0.15) return;
-        let bnd = 0, contact = 0;
-        for (const i of reg.members) {
-          const r0 = Math.floor(i / w), c0 = i % w;
-          let isB = false;
-          for (const [dr, dc] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) {
-            const r = r0 + dr, c = c0 + dc;
-            if (r < 0 || r >= h || c < 0 || c >= w || label[r * w + c] !== k) { isB = true; break; }
-          }
-          if (!isB) continue;
-          bnd++;
-          let touch = false;
-          for (let dr = -gap; dr <= gap && !touch; dr++) for (let dc = -gap; dc <= gap; dc++) {
-            const r = r0 + dr, c = c0 + dc;
-            if (r < 0 || r >= h || c < 0 || c >= w) continue;
-            const M = label[r * w + c];
-            if (M >= 0 && M !== k && selected[M]) { touch = true; break; }
-          }
-          if (touch) contact++;
-        }
-        const rms = reg.plane ? reg.plane.rms : 1;
-        if (bnd && (contact / bnd < 0.2 || rms > Math.max(0.12, 3 * sigma))) selected[k] = 0;
+        if (partOfRegion[k] < 0) return;
+        for (const m of reg.members) { const d = Math.hypot(cx(m) - seed[0], cy(m) - seed[1]); if (d < bd) { bd = d; mainPid = partOfRegion[k]; } }
       });
+      if (bd > 8) mainPid = -1;
+    }
+    if (mainPid < 0) return { ok: false, error: 'Fant ikke noe tak der du søkte eller klikket. Klikk midt på taket i kartet.' };
+    const mainInfo = partInfo.get(mainPid);
+    const mainCx = mainInfo.sx / mainInfo.cells, mainCy = mainInfo.sy / mainInfo.cells;
+    const touchesPart = new Map();
+    for (const [A, B] of touchPairs) {
+      const pa = find(A), pb = find(B);
+      if (pa === pb) continue;
+      if (!touchesPart.has(pa)) touchesPart.set(pa, new Set());
+      if (!touchesPart.has(pb)) touchesPart.set(pb, new Set());
+      touchesPart.get(pa).add(pb); touchesPart.get(pb).add(pa);
+    }
+    // hvilke deler som tas med i analysen (av- og påkrysning skjer i appen)
+    const selected = new Uint8Array(regions.length);
+    const keptParts = new Set();
+    for (const P2 of partInfo.values()) {
+      const area = P2.cells * res * res;
+      const attached = (touchesPart.get(P2.pid) || new Set()).has(mainPid);
+      let keep = P2.pid === mainPid;
+      if (!keep) {
+        const insideOk = !property || P2.inProp / P2.cells >= 0.5;
+        const nearOk = property || footprint ? true : Math.hypot(P2.sx / P2.cells - mainCx, P2.sy / P2.cells - mainCy) <= 25;
+        const planarOk = attached || P2.rmsW / P2.cells <= Math.max(0.08, 2.5 * sigma);
+        keep = insideOk && nearOk && planarOk && area >= (attached ? 2 : 8);
+      }
+      if (!keep) continue;
+      keptParts.add(P2.pid);
+      for (const k of P2.regions) selected[k] = 1;
     }
 
     // --- 7. endelig takmaske
@@ -699,6 +753,7 @@
       const cells = [i];
       comp[i] = compId;
       let touchRoof = 0, touchOut = 0, innside = 0;
+      const touchLab = new Map();
       for (let qi = 0; qi < cells.length; qi++) {
         const j = cells[qi];
         if (inside[j]) innside++;
@@ -707,14 +762,26 @@
           const r = r0 + dr, c = c0 + dc;
           if (r < 0 || r >= h || c < 0 || c >= w) { touchOut++; continue; }
           const k = r * w + c;
-          if (roof[k] === 1) touchRoof++;
+          if (roof[k] === 1) { touchRoof++; touchLab.set(label[k], (touchLab.get(label[k]) || 0) + 1); }
           else if (free(k)) { if (comp[k] < 0) { comp[k] = compId; cells.push(k); } }
           else touchOut++;
         }
       }
+      // Gjenstander på taket (pipe, lufting, tre over taket) ligger på eller over takplanet.
+      // Lavere ting inntil huset (terrasse, rekkverk, hagemøbler) er ikke tak.
+      let onTop = false;
+      if (touchRoof > 0) {
+        let bestL = -1, bc = 0;
+        for (const [L, n] of touchLab) if (n > bc) { bc = n; bestL = L; }
+        const pl = regions[bestL].plane;
+        const diffs = [];
+        for (const j of cells) diffs.push(z[j] - planeZ(pl, j));
+        onTop = percentile(diffs, 0.5) >= -0.35;
+      }
       let keep;
-      if (footprint) keep = innside / cells.length >= 0.5 && touchRoof > 0;
-      else keep = touchRoof > 0 && touchRoof / (touchRoof + touchOut) >= 0.6;
+      const ratio = touchRoof / (touchRoof + touchOut);
+      if (footprint) keep = touchRoof > 0 && onTop && (innside / cells.length >= 0.5 || ratio >= 0.6);
+      else keep = touchRoof > 0 && onTop && ratio >= 0.6;
       keepComp[compId] = keep;
       compId++;
     }
@@ -820,6 +887,19 @@
       }
     }
     for (let i = 0; i < N; i++) if (roof[i] && own[i] < 0) roof[i] = 0;
+    // Deler som krysser eiendomsgrensen vesentlig (f.eks. tomannsbolig med felles tak) kuttes ved grensen.
+    const clippedParts = new Set();
+    if (property) {
+      const outCnt = new Map(), allCnt = new Map();
+      for (let i = 0; i < N; i++) {
+        if (!roof[i]) continue;
+        const pid = partOfRegion[own[i]];
+        allCnt.set(pid, (allCnt.get(pid) || 0) + 1);
+        if (!inProp[i]) outCnt.set(pid, (outCnt.get(pid) || 0) + 1);
+      }
+      for (const [pid, n] of outCnt) if (n * res * res > 3 && n / allCnt.get(pid) > 0.08) clippedParts.add(pid);
+      if (clippedParts.size) for (let i = 0; i < N; i++) if (roof[i] && !inProp[i] && clippedParts.has(partOfRegion[own[i]])) { roof[i] = 0; own[i] = -1; }
+    }
 
     // --- 8. presist projisert areal (subpiksel takkant)
     const isRoof = (i) => roof[i] > 0;
@@ -915,7 +995,7 @@
       sigSlope *= infl;
       const sigPitch = (sigSlope / (1 + slope * slope)) * DEG;
       facets.push({
-        id, nCells: n, planarCells: nPlanar,
+        id, part: partOfRegion[id], nCells: n, planarCells: nPlanar,
         pitch, sigPitch, aspect: az, dir: slope > Math.tan(6 / DEG) ? compass(az) : 'flatt',
         projArea: proj, area, rms: pl.rms,
         cx: sumX / n, cy: sumY / n,
@@ -960,23 +1040,26 @@
       const dx = flat ? 0 : -f.plane.a / sl, dy = flat ? 0 : -f.plane.b / sl;
       const sx = -dy, sy = dx;
       const eaveS = [], topS = [], gabP = [], gabM = [];
+      const fEaveH = [];
+      const otherPart = (k) => !roof[k] || partOfRegion[own[k]] !== f.part;
       for (let i = 0; i < N; i++) {
         if (!roof[i] || own[i] !== f.id) continue;
         const x = cx(i), y = cy(i);
         let isB = false;
         for (const [dr, dc] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) {
           const r = Math.floor(i / w) + dr, c = (i % w) + dc;
-          if (r < 0 || r >= h || c < 0 || c >= w || !roof[r * w + c]) { isB = true; break; }
+          if (r < 0 || r >= h || c < 0 || c >= w || otherPart(r * w + c)) { isB = true; break; }
         }
         if (!isB) continue;
         allBnd++;
         if (flat) { flatBnd++; continue; }
-        const out = (ux, uy) => { const k = cellAt(x + ux * step, y + uy * step); return k < 0 || !roof[k]; };
-        if (out(dx, dy)) { eaveS.push(x * sx + y * sy); if (isFinite(hp[i])) eaveHeights.push(hp[i]); }
+        const out = (ux, uy) => { const k = cellAt(x + ux * step, y + uy * step); return k < 0 || otherPart(k); };
+        if (out(dx, dy)) { eaveS.push(x * sx + y * sy); if (isFinite(hp[i])) { eaveHeights.push(hp[i]); fEaveH.push(hp[i]); } }
         else if (out(-dx, -dy)) topS.push(x * sx + y * sy);
         else if (out(sx, sy)) gabP.push(x * dx + y * dy);
         else if (out(-sx, -sy)) gabM.push(x * dx + y * dy);
       }
+      f.eaveHs = fEaveH;
       f.eaveLength = clusteredExtent(eaveS);
       f.topLength = clusteredExtent(topS);
       f.gableLength = flat ? 0 : (clusteredExtent(gabP) + clusteredExtent(gabM)) * Math.sqrt(1 + sl * sl);
@@ -1051,6 +1134,7 @@
           if (roof[j] !== 1) continue;
           const M = own[j];
           if (M === L || M < 0 || L < 0) continue;
+          if (partOfRegion[M] !== partOfRegion[L]) continue; // sprang mellom deler er ikke møne/kilrenne
           const k = L < M ? L + ':' + M : M + ':' + L;
           if (!pairs.has(k)) pairs.set(k, []);
           pairs.get(k).push([(cx(i) + cx(j)) / 2, (cy(i) + cy(j)) / 2]);
@@ -1102,67 +1186,129 @@
     }
     const lineSum = (t) => lines.filter((l) => l.type === t).reduce((s, l) => s + l.length, 0);
 
-    // --- 12. høyder
-    const groundVals = [], domVals = [], planeVals = [];
+    // --- 12. deler: høyder, areal og standardvalg
+    const facetsOfPart = new Map();
+    for (const f of facets) { if (!facetsOfPart.has(f.part)) facetsOfPart.set(f.part, []); facetsOfPart.get(f.part).push(f); }
+    const partCells = new Map();
     for (let i = 0; i < N; i++) {
       if (!roof[i]) continue;
-      if (isFinite(ground[i])) groundVals.push(ground[i]);
-      domVals.push(z[i]);
-      if (roof[i] === 1) planeVals.push(z[i]);
+      const pid = partOfRegion[own[i]];
+      let o = partCells.get(pid);
+      if (!o) { o = { g: [], d: [], p: [], hs: [], inProp: 0, n: 0 }; partCells.set(pid, o); }
+      o.n++;
+      if (inProp[i]) o.inProp++;
+      if (isFinite(ground[i]) && o.g.length < 6000) o.g.push(ground[i]);
+      if (o.d.length < 12000) o.d.push(z[i]);
+      if (roof[i] === 1 && o.p.length < 12000) o.p.push(z[i]);
+      if (isFinite(hgt[i]) && o.hs.length < 6000) o.hs.push(hgt[i]);
     }
-    const groundLevel = percentile(groundVals, 0.5);
-    const eaveHeight = eaveHeights.length ? percentile(eaveHeights, 0.5) : percentile(selCells, 0.05);
-    const ridgeHeight = percentile(planeVals, 0.99) - groundLevel;
-    const maxHeight = percentile(domVals, 0.998) - groundLevel;
-
-    // --- 13. oppsummering
-    const totalArea = facets.reduce((s, f) => s + f.area, 0);
-    const mainFacets = facets.filter((f) => f.area >= Math.max(4, totalArea * 0.08));
-    const byDir = {};
-    for (const d of DIRS.concat(['flatt'])) byDir[d] = 0;
-    for (const f of facets) byDir[f.dir] += f.area;
-    // arealvektet hovedvinkel (median)
-    const sortedMain = mainFacets.slice().sort((p, q) => p.pitch - q.pitch);
-    let acc = 0, mainPitch = sortedMain.length ? sortedMain[0].pitch : 0;
-    const mainTot = sortedMain.reduce((s, f) => s + f.area, 0);
-    for (const f of sortedMain) { acc += f.area; if (acc >= mainTot / 2) { mainPitch = f.pitch; break; } }
-    const maxPitch = mainFacets.reduce((m, f) => Math.max(m, f.pitch), 0);
-
-    const roofType = classify(mainFacets, lines, facets);
-
-    // usikkerhet
-    const sigEdge = perimeter * P.edgeSigma;
-    let sigPitchTerm = 0;
-    for (const f of facets) {
-      const t = Math.tan(f.pitch / DEG);
-      sigPitchTerm += Math.pow(f.area * t * (f.sigPitch / DEG), 2);
+    const partsRaw = [];
+    for (const [pid, fs] of facetsOfPart) {
+      const o = partCells.get(pid);
+      if (!o || !fs.length) continue;
+      const g = percentile(o.g, 0.5);
+      const eh = [].concat(...fs.map((f) => f.eaveHs || []));
+      const area = fs.reduce((t, f) => t + f.area, 0);
+      if (pid !== mainPid && area < 2) continue;
+      const pitchW = fs.reduce((t, f) => t + f.pitch * f.area, 0) / Math.max(1e-9, area);
+      partsRaw.push({
+        pid, facetNos: fs.map((f) => f.no).sort((p, q) => p - q), area, projArea: fs.reduce((t, f) => t + f.projArea, 0),
+        groundLevel: g, eaveHeight: eh.length ? percentile(eh, 0.5) : percentile(o.hs, 0.05),
+        ridgeHeight: (o.p.length ? percentile(o.p, 0.99) : percentile(o.d, 0.99)) - g, maxHeight: percentile(o.d, 0.998) - g,
+        medHeight: percentile(o.hs, 0.5), pitch: pitchW, flat: pitchW <= 8,
+        insideProperty: property ? o.inProp / o.n : 1, clipped: clippedParts.has(pid), isMain: pid === mainPid,
+        cx: fs.reduce((t, f) => t + f.cx * f.area, 0) / area, cy: fs.reduce((t, f) => t + f.cy * f.area, 0) / area,
+      });
     }
-    const sigArea = Math.sqrt(sigEdge * sigEdge + sigPitchTerm);
+    const mainPart = partsRaw.find((p2) => p2.isMain);
+    // Tilknyttet hoveddelen: direkte, eller via andre tilknyttede deler som selv er tak (ikke via lave,
+    // flate deler som terrasser eller hekker – ellers kan nabohus kobles på).
+    const mainEave = mainPart ? mainPart.eaveHeight : 3;
+    const lowFlat = (p2) => p2.flat && (mainPart && !mainPart.flat ? p2.medHeight < mainEave + 0.3 : p2.medHeight < Math.max(1.5, mainEave - 0.8));
+    const rawById = new Map(partsRaw.map((p2) => [p2.pid, p2]));
+    const attachedSet = new Set([mainPid]);
+    const qq = [mainPid];
+    while (qq.length) {
+      const pid = qq.pop();
+      for (const o of touchesPart.get(pid) || []) {
+        if (attachedSet.has(o) || !rawById.has(o)) continue;
+        attachedSet.add(o);
+        if (!lowFlat(rawById.get(o))) qq.push(o);
+      }
+    }
+    const parts = partsRaw.map((p2) => {
+      let kind, label, on;
+      if (p2.isMain) { kind = 'main'; label = 'Hovedtak'; on = true; }
+      else if (attachedSet.has(p2.pid)) {
+        if (lowFlat(p2)) { kind = 'terrace'; label = 'Flat del lavere enn takfoten (terrasse, veranda, carport eller flatt tilbygg)'; on = false; }
+        else { kind = 'annex'; label = p2.flat ? 'Tilbygg med flatt tak' : 'Tilbygg, ark eller lavere takdel'; on = true; }
+      } else if (p2.area < 60) { kind = 'outbuilding'; label = property ? 'Garasje / uthus' : 'Garasje / uthus (kan høre til naboen)'; on = false; }
+      else { kind = 'building'; label = property ? 'Annen bygning på tomta' : 'Annen bygning i nærheten'; on = false; }
+      return Object.assign(p2, { kind, label, on });
+    }).sort((p2, q2) => (q2.isMain - p2.isMain) || (q2.area - p2.area));
+    parts.forEach((p2, k) => { p2.no = k + 1; });
+    for (const f of facets) { const p2 = parts.find((x) => x.pid === f.part); f.partNo = p2 ? p2.no : 0; }
 
     objectCells = 0;
     for (let i = 0; i < N; i++) if (roof[i] === 2) objectCells++;
     const planarShare = roofCells ? (roofCells - objectCells) / roofCells : 1;
     if (planarShare < 0.85) warnings.push(`${Math.round((1 - planarShare) * 100)} % av takflaten passer ikke på et plan (pipe, takterrasse, vegetasjon over taket e.l.). Arealet er tatt med, men kontroller i 3D-visningen.`);
     if (touchesBorder) warnings.push('Taket når kanten av datautsnittet – bygget kan være større enn analysert.');
-    const meanRms = facets.length ? facets.reduce((s, f) => s + f.rms * f.nCells, 0) / facets.reduce((s, f) => s + f.nCells, 0) : NaN;
+    if (mainPart && mainPart.clipped) warnings.push('Bygget deler tak med naboeiendommen. Bare delen innenfor eiendomsgrensen er målt.');
+    const meanRms = facets.length ? facets.reduce((t, f) => t + f.rms * f.nCells, 0) / facets.reduce((t, f) => t + f.nCells, 0) : NaN;
     if (meanRms > 0.15) warnings.push('Takflatene er ujevne i laserdata (høy planavvik). Helningen kan være mindre presis.');
 
-    return {
+    const base = {
       ok: true,
-      res, T, sigma, distTol,
-      totalArea, sigArea, projArea,
-      mainPitch, maxPitch,
-      roofType,
-      facets, mainCount: mainFacets.length,
-      byDir,
-      edges, perimeter,
-      eaveLength, gableLength, topLength, flatEdgeLength,
-      lines, ridgeLength: lineSum('møne'), hipLength: lineSum('grat'), valleyLength: lineSum('kilrenne'),
-      groundLevel, eaveHeight, ridgeHeight, maxHeight,
+      res, T, sigma, distTol, edgeSigma: P.edgeSigma,
+      facets, parts, edges, lines,
       outline: loops,
       planarShare, meanRms, touchesBorder,
+      hasProperty: !!property,
       warnings,
       grid: { w, h, x0, y0, res, z, own, roof, ground },
+    };
+    return Object.assign(base, summarize(base, parts.filter((p2) => p2.on).map((p2) => p2.no)));
+  }
+
+  /** Samlet resultat for valgte deler (partNos = delenumre som er krysset av) */
+  function summarize(base, partNos) {
+    const on = new Set(partNos);
+    const parts = base.parts.filter((p2) => on.has(p2.no));
+    const facets = base.facets.filter((f) => on.has(f.partNo));
+    const nos = new Set(facets.map((f) => f.no));
+    const edges = base.edges.filter((e) => e.facet != null && nos.has(e.facet));
+    const lines = base.lines.filter((l) => nos.has(l.facets[0]) && nos.has(l.facets[1]));
+    const sum = (arr, k) => arr.reduce((t, x) => t + (x[k] || 0), 0);
+    const totalArea = sum(facets, 'area');
+    const projArea = sum(facets, 'projArea');
+    const mainFacets = facets.filter((f) => f.area >= Math.max(4, totalArea * 0.08));
+    const byDir = {};
+    for (const d of DIRS.concat(['flatt'])) byDir[d] = 0;
+    for (const f of facets) byDir[f.dir] += f.area;
+    const sortedMain = mainFacets.slice().sort((p2, q2) => p2.pitch - q2.pitch);
+    let acc = 0, mainPitch = sortedMain.length ? sortedMain[0].pitch : 0;
+    const mainTot = sum(sortedMain, 'area');
+    for (const f of sortedMain) { acc += f.area; if (acc >= mainTot / 2) { mainPitch = f.pitch; break; } }
+    const maxPitch = mainFacets.reduce((m, f) => Math.max(m, f.pitch), 0);
+    const perimeter = sum(edges, 'length');
+    let sigPitchTerm = 0;
+    for (const f of facets) sigPitchTerm += Math.pow(f.area * Math.tan(f.pitch / DEG) * (f.sigPitch / DEG), 2);
+    const sigEdge = perimeter * (base.edgeSigma || 0.05);
+    const lineSum = (t) => lines.filter((l) => l.type === t).reduce((s2, l) => s2 + l.length, 0);
+    const ref = parts.find((p2) => p2.isMain) || parts[0] || base.parts[0];
+    return {
+      selectedParts: parts.map((p2) => p2.no),
+      totalArea, projArea, sigArea: Math.sqrt(sigEdge * sigEdge + sigPitchTerm),
+      mainPitch, maxPitch, roofType: facets.length ? classify(mainFacets, lines, facets) : 'Ingen deler valgt',
+      facets, mainCount: mainFacets.length, byDir, edges, lines, perimeter,
+      eaveLength: sum(facets, 'eaveLength'), gableLength: sum(facets, 'gableLength'), topLength: sum(facets, 'topLength'),
+      flatEdgeLength: edges.filter((e) => e.type === 'flat').reduce((t, e) => t + e.length, 0),
+      ridgeLength: lineSum('møne'), hipLength: lineSum('grat'), valleyLength: lineSum('kilrenne'),
+      groundLevel: ref ? ref.groundLevel : NaN,
+      eaveHeight: ref ? ref.eaveHeight : NaN,
+      ridgeHeight: parts.length ? Math.max(...parts.map((p2) => p2.ridgeHeight + p2.groundLevel)) - (ref ? ref.groundLevel : 0) : NaN,
+      maxHeight: parts.length ? Math.max(...parts.map((p2) => p2.maxHeight + p2.groundLevel)) - (ref ? ref.groundLevel : 0) : NaN,
     };
   }
 
@@ -1197,7 +1343,7 @@
     return (n >= 8 ? 'Stort sammensatt tak' : 'Sammensatt tak') + extra;
   }
 
-  const RoofEngine = { analyzeRoof, contours, simplifyRing, polyArea, pointInPoly, inRings, compass, DIR_NAMES, PlaneAcc };
+  const RoofEngine = { analyzeRoof, summarize, classify, contours, simplifyRing, polyArea, pointInPoly, inRings, compass, DIR_NAMES, PlaneAcc };
   if (typeof module !== 'undefined' && module.exports) module.exports = RoofEngine;
   else root.RoofEngine = RoofEngine;
 })(this);

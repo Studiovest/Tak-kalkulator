@@ -15,13 +15,14 @@
     const g = result.grid;
     const { w, h, res, x0, y0, z, own, roof } = g;
     const N = w * h;
-    let n = 0;
-    for (let i = 0; i < N; i++) if (roof[i]) n++;
-    const s = n > 12000 ? Math.ceil(Math.sqrt(n / 12000)) : 1; // nedsampling for store tak
     const facetIdx = new Map(result.facets.map((f, k) => [f.id, k]));
+    const use = (i) => roof[i] && facetIdx.has(own[i]); // bare valgte deler
+    let n = 0;
+    for (let i = 0; i < N; i++) if (use(i)) n++;
+    const s = n > 12000 ? Math.ceil(Math.sqrt(n / 12000)) : 1; // nedsampling for store tak
     // senter
     let sx = 0, sy = 0, cnt = 0;
-    for (let i = 0; i < N; i++) if (roof[i]) { sx += (i % w); sy += Math.floor(i / w); cnt++; }
+    for (let i = 0; i < N; i++) if (use(i)) { sx += (i % w); sy += Math.floor(i / w); cnt++; }
     const cc = sx / cnt, cr = sy / cnt;
     const base = result.groundLevel;
     this.center = [x0 + (cc + 0.5) * res, y0 - (cr + 0.5) * res];
@@ -35,17 +36,17 @@
         const rr = (r + dr) * s, c2 = (c + dc) * s;
         if (rr < 0 || c2 < 0 || rr >= h || c2 >= w) continue;
         const i = rr * w + c2;
-        if (roof[i]) { const f = result.facets[facetIdx.get(own[i])]; sum += f ? planeAt(f, x0 + (c2 + 0.5) * res, y0 - (rr + 0.5) * res, x0, y0, z[i]) : z[i]; k++; }
+        if (use(i)) { const f = result.facets[facetIdx.get(own[i])]; sum += f ? planeAt(f, x0 + (c2 + 0.5) * res, y0 - (rr + 0.5) * res, x0, y0, z[i]) : z[i]; k++; }
       }
       return k ? sum / k : null;
     };
     for (let r = 0; r < H2; r++) {
       for (let c = 0; c < W2; c++) {
         const i = r * s * w + c * s;
-        if (!roof[i]) continue;
+        if (!use(i)) continue;
         const fk = facetIdx.get(own[i]);
         const f = result.facets[fk];
-        const col = colors[fk % colors.length] || '#888';
+        const col = colors[fk] || '#888';
         const px = (c2) => (c2 * s - cc) * res, py = (r2) => -(r2 * s - cr) * res;
         const zs = [zAt(r, c), zAt(r, c + 1), zAt(r + 1, c + 1), zAt(r + 1, c)].map((v) => (v === null ? z[i] : v) - base);
         const P = [[px(c), py(r), zs[0]], [px(c + 1), py(r), zs[1]], [px(c + 1), py(r + 1), zs[2]], [px(c), py(r + 1), zs[3]]];

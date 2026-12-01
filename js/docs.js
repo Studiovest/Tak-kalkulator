@@ -53,7 +53,8 @@
         ${partyBlock(o)}
         <div class="party"><div class="plabel">Gjelder eiendom</div><div class="pname">${esc(obj.adresse || '')}</div>${obj.link ? `<div class="muted">Takmåling: ${esc(obj.link)}</div>` : ''}</div>
       </div>
-      <p>Takk for forespørselen. Vi tilbyr å utføre arbeidet nedenfor på taket ${obj.adresse ? 'på ' + esc(obj.adresse) : ''}.</p>
+      <p>Takk for forespørselen. Vi tilbyr å utføre arbeidet nedenfor på taket ${obj.adresse ? 'på ' + esc(obj.adresse) : ''}${obj.eiendom ? ' (gnr./bnr. ' + esc(obj.eiendom) + ')' : ''}.</p>
+      ${obj.deler && obj.deler.length ? `<p class="muted">Målingen omfatter: ${obj.deler.map(esc).join(', ')}.</p>` : ''}
       <div class="roofbox">
         <div><span>Takareal, faktisk flate</span><b>${nf(obj.areal, 0)} m²</b></div>
         <div><span>Takvinkel</span><b>${nf(obj.vinkel, 0)}°</b></div>

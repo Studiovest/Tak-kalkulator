@@ -39,7 +39,7 @@
       sub: [[a.postnummer, titleCase(a.poststed)].filter(Boolean).join(' '), a.kommunenavn ? titleCase(a.kommunenavn) + ' kommune' : ''].filter(Boolean).join(', '),
       E, N, lat, lon,
       kommune: a.kommunenavn, kommunenr: a.kommunenummer,
-      gnr: a.gardsnummer, bnr: a.bruksnummer,
+      gnr: a.gardsnummer, bnr: a.bruksnummer, fnr: a.festenummer || 0,
       full: `${a.adressetekst}, ${a.postnummer || ''} ${titleCase(a.poststed || '')}`.trim(),
     };
   }
@@ -84,6 +84,50 @@
       if (!r.ok) return null;
       const j = await r.json();
       return j.adresser && j.adresser[0] ? mapAddr(j.adresser[0]) : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  // ---- Eiendomsgrenser (Kartverket Eiendom-API, matrikkelen) ----
+  const EIENDOM = 'https://ws.geonorge.no/eiendom/v1';
+  function polysFromGeoJSON(fc) {
+    const out = [];
+    for (const f of (fc && fc.features) || []) {
+      const g = f.geometry;
+      if (!g) continue;
+      const polys = g.type === 'Polygon' ? [g.coordinates] : g.type === 'MultiPolygon' ? g.coordinates : [];
+      for (const rings of polys) out.push({ rings, props: f.properties || {} });
+    }
+    return out;
+  }
+  function ringArea(r) { let s = 0; for (let i = 0, k = r.length - 1; i < r.length; k = i++) s += (r[k][0] + r[i][0]) * (r[k][1] - r[i][1]); return Math.abs(s / 2); }
+  function pip(x, y, ring) { let ins = false; for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) { const xi = ring[i][0], yi = ring[i][1], xj = ring[j][0], yj = ring[j][1]; if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) ins = !ins; } return ins; }
+  /** Eiendomsteig (UTM33) som inneholder punktet. Bruker matrikkelnummer fra adressen når det finnes. */
+  async function fetchProperty(place) {
+    try {
+      let polys = [];
+      const a = place.addr;
+      if (a && a.kommunenr && a.gnr && a.bnr) {
+        const params = new URLSearchParams({ kommunenummer: a.kommunenr, gardsnummer: a.gnr, bruksnummer: a.bnr, festenummer: a.fnr || 0, omrade: 'true', utkoordsys: '25833' });
+        const r = await fetchT(`${EIENDOM}/geokoding?${params}`, {}, 8000);
+        if (r.ok) polys = polysFromGeoJSON(await r.json());
+      }
+      let hit = polys.find((p) => pip(place.E, place.N, p.rings[0]));
+      if (!hit) {
+        const params = new URLSearchParams({ ost: place.E, nord: place.N, koordsys: '25833', utkoordsys: '25833', radius: '1', maksTreff: '10' });
+        const r = await fetchT(`${EIENDOM}/punkt/omrader?${params}`, {}, 8000);
+        if (r.ok) {
+          const near = polysFromGeoJSON(await r.json());
+          hit = near.find((p) => pip(place.E, place.N, p.rings[0])) || null;
+        }
+      }
+      if (!hit && polys.length) hit = polys.sort((p, q) => ringArea(q.rings[0]) - ringArea(p.rings[0]))[0];
+      if (!hit) return null;
+      const pr = hit.props;
+      const label = pr.matrikkelnummertekst || [pr.gardsnummer, pr.bruksnummer].filter(Boolean).join('/');
+      const area = ringArea(hit.rings[0]) - hit.rings.slice(1).reduce((t, r) => t + ringArea(r), 0);
+      return { rings: hit.rings, label, area, ringsLL: hit.rings.map((r) => r.map((p) => UTM.toLatLon(p[0], p[1]))) };
     } catch (e) {
       return null;
     }
@@ -189,7 +233,7 @@
     return { dom, dtm, source };
   }
 
-  const Data = { searchAddress, reverseAddress, osmBuildings, fetchElevation };
+  const Data = { searchAddress, reverseAddress, osmBuildings, fetchElevation, fetchProperty };
   if (typeof module !== 'undefined' && module.exports) module.exports = Data;
   else root.Data = Data;
 })(this);

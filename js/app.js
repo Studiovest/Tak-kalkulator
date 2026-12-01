@@ -26,13 +26,34 @@
 
   // ---------------- kart ----------------
   const map = L.map('map', { zoomControl: true, maxZoom: 22, zoomSnap: 0.5 }).setView([63.2, 11.0], 5);
-  const imagery = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 22, maxNativeZoom: 19, attribution: 'Flyfoto © Esri, Maxar, Earthstar Geographics' });
+  // Flyfoto: i spredtbygde strøk har Esri bare bilder til nivå 18; nivå 19 gir da en tom «ingen data»-flis.
+  // Vi sjekker nivå 19 der kartet står, og strekker nivå 18 når det mangler.
+  const imagery = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 22, maxNativeZoom: 18, attribution: 'Flyfoto © Esri, Maxar, Earthstar Geographics' });
+  const probed = new Map();
+  let probeT = null;
+  function tileXY(lat, lon, z) { const n = 2 ** z; const x = Math.floor(((lon + 180) / 360) * n); const r = (lat * Math.PI) / 180; const y = Math.floor(((1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2) * n); return [x, y]; }
+  async function probeImagery() {
+    if (map.getZoom() < 17) return;
+    const c = map.getCenter();
+    const key = tileXY(c.lat, c.lng, 14).join('/');
+    let nz = probed.get(key);
+    if (nz == null) {
+      try {
+        const [x, y] = tileXY(c.lat, c.lng, 19);
+        const r = await fetch(`https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/19/${y}/${x}`);
+        nz = (await r.arrayBuffer()).byteLength > 4000 ? 19 : 18;
+      } catch (e) { nz = 18; }
+      probed.set(key, nz);
+    }
+    if (imagery.options.maxNativeZoom !== nz) { imagery.options.maxNativeZoom = nz; if (map.hasLayer(imagery)) imagery.redraw(); }
+  }
   const topo = L.tileLayer('https://cache.kartverket.no/v1/wmts/1.0.0/topo/default/webmercator/{z}/{y}/{x}.png', { maxZoom: 22, maxNativeZoom: 18, attribution: '© Kartverket' });
   const gray = L.tileLayer('https://cache.kartverket.no/v1/wmts/1.0.0/topograatone/default/webmercator/{z}/{y}/{x}.png', { maxZoom: 22, maxNativeZoom: 18, attribution: '© Kartverket' });
   const relief = L.tileLayer.wms('https://wms.geonorge.no/skwms1/wms.hoyde-dom-nhm-25833', { layers: 'NHM_DOM_25833:skyggerelieff', format: 'image/png', transparent: true, version: '1.3.0', opacity: 0.55, maxZoom: 22, attribution: 'Høydedata © Kartverket' });
   imagery.addTo(map);
   L.control.layers({ 'Flyfoto': imagery, 'Kart': topo, 'Kart, grå': gray }, { 'Laser-relieff': relief }, { position: 'topright' }).addTo(map);
   L.control.scale({ imperial: false, position: 'bottomleft' }).addTo(map);
+  map.on('moveend', () => { clearTimeout(probeT); probeT = setTimeout(probeImagery, 400); });
   const nearbyLayer = L.layerGroup().addTo(map);
   const resultLayer = L.layerGroup().addTo(map);
   const drawLayer = L.layerGroup().addTo(map);
@@ -89,7 +110,7 @@
     hideSuggest();
     q.value = a.full;
     q.blur();
-    analyze({ E: a.E, N: a.N, lat: a.lat, lon: a.lon, label: a.label, sub: a.sub, kind: 'address' });
+    analyze({ E: a.E, N: a.N, lat: a.lat, lon: a.lon, label: a.label, sub: a.sub, kind: 'address', addr: a });
   }
 
   // ---------------- klikk i kart / tegning ----------------
@@ -150,27 +171,28 @@
     $('progress').hidden = false;
     setStep(0);
     try {
-      if (!place.label && place.kind === 'click') {
+      if (place.kind !== 'address') {
         const a = await Data.reverseAddress(place.lat, place.lon);
-        if (a) { place.label = a.label; place.sub = a.sub; }
+        if (a) { if (!place.label) { place.label = a.label; place.sub = a.sub; } place.addr = place.addr || a; }
       }
       map.setView([place.lat, place.lon], Math.max(map.getZoom(), 19));
       setStep(1);
-      // Laserdata for et område rundt punktet hentes samtidig med bygningsomriss
+      // Laserdata, eiendomsgrense og bygningsomriss hentes samtidig
       const pre = [place.E - 40, place.N - 40, place.E + 40, place.N + 40];
       const preP = Data.fetchElevation(pre).catch((e) => e);
-      let buildings = [];
-      try { buildings = await Data.osmBuildings(place.lat, place.lon, 80); }
-      catch (e) { setStep(1, 'bygningskart svarer ikke, måler fra laserdata alene'); }
+      const [property, bres] = await Promise.all([Data.fetchProperty(place), Data.osmBuildings(place.lat, place.lon, 80).catch(() => null)]);
+      const buildings = bres || [];
+      if (!bres) setStep(1, 'bygningskart svarer ikke, måler fra laserdata og eiendomsgrense');
       drawNearby(buildings);
+      const inProp = (b) => { if (!property) return true; const c = ringCentroid(b.rings[0]); return RoofEngine.inRings(c[0], c[1], property.rings); };
 
       let building = opts.drawn || null;
       let footprintSource = building ? 'Tegnet omriss' : '';
       if (!building) {
-        building = buildings.find((b) => RoofEngine.inRings(place.E, place.N, b.rings)) || null;
+        building = buildings.find((b) => RoofEngine.inRings(place.E, place.N, b.rings) && inProp(b)) || null;
         if (!building && place.kind === 'address') {
           let best = null, bd = 25;
-          for (const b of buildings) { const d = distToRing(place.E, place.N, b.rings[0]); if (d < bd) { bd = d; best = b; } }
+          for (const b of buildings) { if (!inProp(b)) continue; const d = distToRing(place.E, place.N, b.rings[0]); if (d < bd) { bd = d; best = b; } }
           building = best;
         }
         if (building) footprintSource = 'OpenStreetMap, ' + building.id;
@@ -180,6 +202,11 @@
       let bbox;
       if (building) { const b = ringsBBox(building.rings); bbox = [b[0] - 8, b[1] - 8, b[2] + 8, b[3] + 8]; }
       else bbox = [place.E - 30, place.N - 30, place.E + 30, place.N + 30];
+      if (property) {
+        const pb = ringsBBox(property.rings);
+        bbox = [Math.min(bbox[0], pb[0] - 3), Math.min(bbox[1], pb[1] - 3), Math.max(bbox[2], pb[2] + 3), Math.max(bbox[3], pb[3] + 3)];
+        bbox = [Math.max(bbox[0], place.E - 70), Math.max(bbox[1], place.N - 70), Math.min(bbox[2], place.E + 70), Math.min(bbox[3], place.N + 70)];
+      }
       let elev = await preP;
       const inside = bbox[0] >= pre[0] && bbox[1] >= pre[1] && bbox[2] <= pre[2] && bbox[3] <= pre[3];
       if (elev instanceof Error || !inside) elev = await Data.fetchElevation(bbox, (m) => setStep(1, m));
@@ -187,23 +214,28 @@
       await tick();
       const others = buildings.filter((b) => b !== building && bboxOverlap(ringsBBox(b.rings), bbox)).map((b) => b.rings);
       const conv = UTM.convergence(place.lat, place.lon);
-      const run = (el, fp) => RoofEngine.analyzeRoof({ dom: el.dom, dtm: el.dtm, footprint: fp ? fp.rings : null, others, seed: [place.E, place.N], convergence: conv });
-      let res = run(elev, building);
+      const run = (el, fp, prop) => RoofEngine.analyzeRoof({ dom: el.dom, dtm: el.dtm, footprint: fp ? fp.rings : null, property: prop ? prop.rings : null, others, seed: [place.E, place.N], convergence: conv });
+      let usedProperty = property;
+      let res = run(elev, building, usedProperty);
       if (!res.ok && building && !opts.drawn) {
-        const alt = run(elev, null);
+        const alt = run(elev, null, usedProperty);
         if (alt.ok) { res = alt; footprintSource = 'Laserdata rundt punktet (kartomrisset passet ikke)'; building = null; }
+      }
+      if (!res.ok && usedProperty) {
+        const alt = run(elev, building, null);
+        if (alt.ok) { res = alt; usedProperty = null; }
       }
       if (res.ok && res.touchesBorder) {
         setStep(1, 'bygget er stort, utvider området');
         const b2 = [bbox[0] - 30, bbox[1] - 30, bbox[2] + 30, bbox[3] + 30];
         elev = await Data.fetchElevation(b2, (m) => setStep(1, m));
         setStep(2); await tick();
-        const r2 = run(elev, building);
+        const r2 = run(elev, building, usedProperty);
         if (r2.ok) res = r2;
       }
       if (!res.ok) throw new Error(res.error);
-      current = { place, building, buildings, res, source: elev.source, footprintSource, date: new Date() };
-      render();
+      current = { place, building, buildings, property: usedProperty, base: res, res, sel: res.selectedParts.slice(), source: elev.source, footprintSource, date: new Date() };
+      render(true);
       pushHistory();
       try { history.replaceState(null, '', '#' + place.lat.toFixed(6) + ',' + place.lon.toFixed(6)); } catch (e) { /* */ }
     } catch (e) {
@@ -243,31 +275,60 @@
     Instruments.compass($('rose'), [], COLORS);
   }
 
-  function render() {
-    const { place, res } = current;
+  const colOf = (f) => COLORS[(f.no - 1) % COLORS.length];
+  function applySelection() {
+    const sum = RoofEngine.summarize(current.base, current.sel);
+    current.res = Object.assign({}, current.base, sum);
+    render(false);
+    pushHistory();
+  }
+  function togglePart(no, on) {
+    const set = new Set(current.sel);
+    if (on) set.add(no); else set.delete(no);
+    if (!set.size) { toast('Minst én del må være med'); renderParts(); return; }
+    current.sel = Array.from(set).sort((a, b) => a - b);
+    applySelection();
+  }
+
+  function render(fit) {
+    const { place, res, base } = current;
     const ll = (p) => UTM.toLatLon(p[0], p[1]);
+    const selNos = new Set(res.facets.map((f) => f.no));
 
     // kart
     resultLayer.clearLayers();
     facetPolys = new Map();
-    res.facets.forEach((f, k) => {
-      const col = COLORS[k % COLORS.length];
+    if (current.property) {
+      L.polygon(current.property.ringsLL, { color: '#ffd400', weight: 2.5, dashArray: '9 6', fill: false, interactive: false }).addTo(resultLayer);
+    }
+    for (const f of base.facets) {
       const rings = f.rings.map((r) => r.map(ll));
-      if (!rings.length) return;
-      const poly = L.polygon(rings, { color: '#ffffff', weight: 1, opacity: 0.8, fillColor: col, fillOpacity: 0.5 }).addTo(resultLayer);
-      poly.bindTooltip(`Flate ${f.no}: ${fmt(f.area, 1)} m², ${fmt(f.pitch, 1)}°, faller mot ${RoofEngine.DIR_NAMES[f.dir] || 'flatt'}`, { sticky: true });
-      poly.on('click', (e) => { L.DomEvent.stopPropagation(e); selectFacet(f.no); });
-      facetPolys.set(f.no, poly);
-      if (f.area >= 2) L.marker(ll([f.cx, f.cy]), { icon: L.divIcon({ className: 'facetLabel', html: String(f.no) }), interactive: false }).addTo(resultLayer);
-    });
+      if (!rings.length) continue;
+      const on = selNos.has(f.no);
+      const part = base.parts.find((p2) => p2.no === f.partNo);
+      const poly = L.polygon(rings, on
+        ? { color: '#ffffff', weight: 1, opacity: 0.8, fillColor: colOf(f), fillOpacity: 0.5 }
+        : { color: '#ffffff', weight: 1.5, opacity: 0.9, dashArray: '4 4', fillColor: '#6b7a88', fillOpacity: 0.28 }).addTo(resultLayer);
+      poly.bindTooltip(on
+        ? `Flate ${f.no}: ${fmt(f.area, 1)} m², ${fmt(f.pitch, 1)}°, faller mot ${RoofEngine.DIR_NAMES[f.dir] || 'flatt'}`
+        : `${part ? part.label : 'Del'}: ${fmt(part ? part.area : f.area, 0)} m² – ikke med. Klikk for å ta med.`, { sticky: true });
+      poly.on('click', (e) => { L.DomEvent.stopPropagation(e); if (on) selectFacet(f.no); else if (part) togglePart(part.no, true); });
+      if (on) facetPolys.set(f.no, poly);
+      if (on && f.area >= 2) L.marker(ll([f.cx, f.cy]), { icon: L.divIcon({ className: 'facetLabel', html: String(f.no) }), interactive: false }).addTo(resultLayer);
+    }
     const edgeStyle = { takfot: { color: '#27b4d8', weight: 5 }, gavl: { color: '#ffffff', weight: 2.5, dashArray: '7 6' }, topp: { color: '#ffffff', weight: 2.5 }, flat: { color: '#ffffff', weight: 3 }, ukjent: { color: '#ffffff', weight: 2 } };
     for (const e of res.edges) L.polyline([ll(e.a), ll(e.b)], Object.assign({ opacity: 0.95, interactive: false, lineCap: 'round' }, edgeStyle[e.type] || edgeStyle.ukjent)).addTo(resultLayer);
     const lineStyle = { 'møne': { color: '#ff6a13', weight: 5 }, grat: { color: '#f2c200', weight: 4 }, kilrenne: { color: '#3b82f6', weight: 5 } };
     for (const l of res.lines) L.polyline([ll(l.a), ll(l.b)], Object.assign({ opacity: 0.95, lineCap: 'round' }, lineStyle[l.type])).bindTooltip(`${cap(l.type)}: ${fmt(l.length, 1)} m`, { sticky: true }).addTo(resultLayer);
     $('legend').hidden = false;
-    const allLL = [];
-    res.outline.forEach((r) => r.forEach((p) => allLL.push(ll(p))));
-    if (allLL.length) map.fitBounds(L.latLngBounds(allLL).pad(0.4), { maxZoom: 21 });
+    $('legendProp').hidden = !current.property;
+    if (fit) {
+      const allLL = [];
+      base.outline.forEach((r) => r.forEach((p) => allLL.push(ll(p))));
+      if (current.property) current.property.ringsLL[0].forEach((p) => allLL.push(p));
+      if (allLL.length) map.fitBounds(L.latLngBounds(allLL).pad(0.15), { maxZoom: 21 });
+    }
+    renderParts();
 
     // konsoll
     $('console').classList.remove('idle');
@@ -281,14 +342,14 @@
     $('cPitch').textContent = fmt(res.mainPitch, 0);
     $('cPitchSub').textContent = res.maxPitch - res.mainPitch > 2 ? `Takvinkel, bratteste ${fmt(res.maxPitch, 0)}°` : 'Takvinkel';
     Instruments.clinometer($('clino'), res.mainPitch, { max: res.maxPitch });
-    Instruments.compass($('rose'), res.facets, COLORS);
+    Instruments.compass($('rose'), res.facets, res.facets.map(colOf));
     $('sFoot').textContent = `${fmt(res.projArea, 0)} m²`;
     $('sGutter').textContent = `${fmt(res.eaveLength, 1)} m`;
     $('sFall').textContent = `${fmt(res.eaveHeight, 1)} m`;
     $('sRidge').textContent = `${fmt(res.ridgeHeight, 1)} m`;
 
     // flatetabell
-    $('rFacets').innerHTML = res.facets.map((f, k) => `<tr data-no="${f.no}" tabindex="0"><td><span class="swatch" style="background:${COLORS[k % COLORS.length]}">${f.no}</span></td><td class="dirname">${f.dir === 'flatt' ? '<b>Flatt</b>' : `<b>${f.dir}</b><span class="muted">${RoofEngine.DIR_NAMES[f.dir]}</span>`}</td><td class="num">${fmt(f.pitch, 1)}°</td><td class="num">${fmt(f.area, 1)} m²</td><td class="num">${f.eaveLength > 0.3 ? fmt(f.eaveLength, 1) + ' m' : '–'}</td></tr>`).join('');
+    $('rFacets').innerHTML = res.facets.map((f) => `<tr data-no="${f.no}" tabindex="0"><td><span class="swatch" style="background:${colOf(f)}">${f.no}</span></td><td class="dirname">${f.dir === 'flatt' ? '<b>Flatt</b>' : `<b>${f.dir}</b><span class="muted">${RoofEngine.DIR_NAMES[f.dir]}</span>`}</td><td class="num">${fmt(f.pitch, 1)}°</td><td class="num">${fmt(f.area, 1)} m²</td><td class="num">${f.eaveLength > 0.3 ? fmt(f.eaveLength, 1) + ' m' : '–'}</td></tr>`).join('');
     $('rFacetsFoot').innerHTML = `<tr><td colspan="3">Totalt</td><td class="num">${fmt(res.totalArea, 1)} m²</td><td class="num">${fmt(res.eaveLength, 1)} m</td></tr>`;
     $('rFacets').querySelectorAll('tr').forEach((tr) => {
       tr.addEventListener('click', () => selectFacet(+tr.dataset.no));
@@ -324,6 +385,7 @@
     $('rQuality').innerHTML = [
       ['Laserdata', esc(current.source)],
       ['Bygningsomriss', esc(current.footprintSource)],
+      ['Eiendomsgrense', current.property ? esc('Matrikkelen, ' + current.property.label) : 'Ikke funnet, måler rundt punktet'],
       ['Avvik fra plane flater', `${fmt(res.meanRms * 100, 1)} cm`],
       ['Andel målt på plane flater', `${fmt(res.planarShare * 100, 0)} %`],
       ['Usikkerhet takareal (95 %)', `± ${fmt(2 * res.sigArea, 1)} m²`],
@@ -333,9 +395,23 @@
     renderPrintHead();
     $('welcome').hidden = true;
     $('result').hidden = false;
-    $('panel').scrollTop = 0;
+    if (fit) $('panel').scrollTop = 0;
     setHint('Feil bygg? Klikk på riktig tak. Mangler noe? Bruk Tegn omriss.');
     if (!$('view3dWrap').hidden) show3D();
+  }
+  window.addEventListener('resize', () => { if (view3d && current) view3d.draw(); });
+
+  function renderParts() {
+    const { base } = current;
+    const sel = new Set(current.sel);
+    $('partsCard').hidden = false;
+    $('propLabel').textContent = current.property ? `Eiendom ${current.property.label}, ${fmt(current.property.area, 0)} m² tomt` : 'Eiendomsgrense ikke funnet';
+    $('partList').innerHTML = base.parts.map((p2) => {
+      const chips = p2.facetNos.slice(0, 8).map((no) => `<i style="background:${COLORS[(no - 1) % COLORS.length]}"></i>`).join('');
+      const note = p2.clipped ? ' <span class="muted">kuttet ved eiendomsgrensen</span>' : (current.property && p2.insideProperty < 0.9 ? ' <span class="muted">delvis utenfor eiendommen</span>' : '');
+      return `<li class="${sel.has(p2.no) ? 'on' : ''}"><label><input type="checkbox" data-no="${p2.no}" ${sel.has(p2.no) ? 'checked' : ''}><span class="pname">${esc(p2.label)}${note}</span><span class="pchips">${chips}</span><span class="pval">${fmt(p2.area, 0)} m²<small>${p2.flat ? 'flatt' : fmt(p2.pitch, 0) + '°'}</small></span></label></li>`;
+    }).join('');
+    $('partList').querySelectorAll('input').forEach((i) => i.addEventListener('change', () => togglePart(+i.dataset.no, i.checked)));
   }
 
   function selectFacet(no) {
@@ -443,7 +519,7 @@
   });
   function show3D() {
     if (!view3d) view3d = new View3D($('view3d'));
-    requestAnimationFrame(() => view3d.setData(current.res, COLORS));
+    requestAnimationFrame(() => view3d.setData(current.res, current.res.facets.map(colOf)));
   }
 
   // ---------------- tilbud ----------------
@@ -458,6 +534,8 @@
   $('makeOffer').addEventListener('click', () => {
     if (!current || !current.res) return;
     const o = Offers.fromMeasurement(current.place, current.res, S, CFG, location.href);
+    o.objekt.deler = current.base.parts.filter((p2) => current.sel.includes(p2.no)).map((p2) => `${p2.label} (${Math.round(p2.area)} m²)`);
+    o.objekt.eiendom = current.property ? current.property.label : '';
     Offers.upsert(o);
     location.href = 'portal.html#/tilbud/' + o.id;
   });
@@ -521,7 +599,7 @@
   function pushHistory() {
     const { place, res } = current;
     const h = getHistory().filter((x) => !(Math.abs(x.E - place.E) < 3 && Math.abs(x.N - place.N) < 3));
-    h.unshift({ label: place.label || `${place.lat.toFixed(5)}, ${place.lon.toFixed(5)}`, sub: place.sub || '', E: place.E, N: place.N, lat: place.lat, lon: place.lon, kind: place.kind === 'drawn' ? 'click' : place.kind, area: res.totalArea, pitch: res.mainPitch, ts: Date.now() });
+    h.unshift({ label: place.label || `${place.lat.toFixed(5)}, ${place.lon.toFixed(5)}`, sub: place.sub || '', E: place.E, N: place.N, lat: place.lat, lon: place.lon, kind: place.kind === 'drawn' ? 'click' : place.kind, addr: place.addr || null, area: res.totalArea, pitch: res.mainPitch, ts: Date.now() });
     try { localStorage.setItem('takkalk.history', JSON.stringify(h.slice(0, 15))); } catch (e) { /* */ }
     renderHistory();
   }
@@ -533,7 +611,7 @@
       const go = () => {
         const x = h[+li.dataset.k];
         q.value = x.label + (x.sub ? ', ' + x.sub.split(', ')[0] : '');
-        analyze({ E: x.E, N: x.N, lat: x.lat, lon: x.lon, label: x.label, sub: x.sub, kind: x.kind || 'address' });
+        analyze({ E: x.E, N: x.N, lat: x.lat, lon: x.lon, label: x.label, sub: x.sub, kind: x.kind || 'address', addr: x.addr || null });
       };
       li.addEventListener('click', go);
       li.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(); });
@@ -549,6 +627,7 @@
     for (const r of rings) for (const p of r) { a = Math.min(a, p[0]); b = Math.min(b, p[1]); c = Math.max(c, p[0]); d = Math.max(d, p[1]); }
     return [a, b, c, d];
   }
+  function ringCentroid(r) { let x = 0, y = 0; const n = r.length - (r.length > 1 && r[0][0] === r[r.length - 1][0] && r[0][1] === r[r.length - 1][1] ? 1 : 0); for (let i = 0; i < n; i++) { x += r[i][0]; y += r[i][1]; } return [x / n, y / n]; }
   function bboxOverlap(p, q2) { return p[0] < q2[2] && p[2] > q2[0] && p[1] < q2[3] && p[3] > q2[1]; }
   function distToRing(x, y, ring) {
     let d = Infinity;
