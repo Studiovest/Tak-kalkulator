@@ -1264,7 +1264,7 @@
     const base = {
       ok: true,
       res, T, sigma, distTol, edgeSigma: P.edgeSigma,
-      facets, parts, edges, lines,
+      allFacets: facets, allEdges: edges, allLines: lines, parts,
       outline: loops,
       planarShare, meanRms, touchesBorder,
       hasProperty: !!property,
@@ -1278,10 +1278,10 @@
   function summarize(base, partNos) {
     const on = new Set(partNos);
     const parts = base.parts.filter((p2) => on.has(p2.no));
-    const facets = base.facets.filter((f) => on.has(f.partNo));
+    const facets = base.allFacets.filter((f) => on.has(f.partNo));
     const nos = new Set(facets.map((f) => f.no));
-    const edges = base.edges.filter((e) => e.facet != null && nos.has(e.facet));
-    const lines = base.lines.filter((l) => nos.has(l.facets[0]) && nos.has(l.facets[1]));
+    const edges = base.allEdges.filter((e) => e.facet != null && nos.has(e.facet));
+    const lines = base.allLines.filter((l) => nos.has(l.facets[0]) && nos.has(l.facets[1]));
     const sum = (arr, k) => arr.reduce((t, x) => t + (x[k] || 0), 0);
     const totalArea = sum(facets, 'area');
     const projArea = sum(facets, 'projArea');

@@ -186,6 +186,10 @@ for (const sc0 of scenarios) {
   const kinds = r.parts.map((p) => p.kind + (p.on ? '✓' : '✗') + ' ' + p.area.toFixed(0) + 'm²');
   const okArea = Math.abs(r.totalArea - sc0.truth) <= 2 * r.sigArea;
   const okParts = sc0.expectParts.every((k) => r.parts.some((p) => p.kind === k)) && r.parts.filter((p) => p.on).every((p) => p.kind === 'main' || p.kind === 'annex');
+  // avkrysning: alle deler på skal gi summen av delene
+  const all = RE.summarize(r, r.parts.map((p) => p.no));
+  const partSum = r.parts.reduce((t, p) => t + p.area, 0);
+  if (Math.abs(all.totalArea - partSum) > 0.5) { console.log('      AVVIK avkrysning: alle deler', all.totalArea.toFixed(1), 'vs sum', partSum.toFixed(1)); fails++; }
   if (!(okArea && okParts)) fails++;
   console.log(`${okArea && okParts ? 'OK  ' : 'AVVIK'} ${sc0.name.padEnd(52)} valgt areal ${r.totalArea.toFixed(1)} (fasit ${sc0.truth.toFixed(1)}, ${((r.totalArea / sc0.truth - 1) * 100).toFixed(2)} %) ±${(2 * r.sigArea).toFixed(1)} | deler: ${kinds.join(', ')}${r.warnings.length ? ' | ' + r.warnings.join(' / ') : ''}`);
 }

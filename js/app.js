@@ -301,7 +301,7 @@
     if (current.property) {
       L.polygon(current.property.ringsLL, { color: '#ffd400', weight: 2.5, dashArray: '9 6', fill: false, interactive: false }).addTo(resultLayer);
     }
-    for (const f of base.facets) {
+    for (const f of base.allFacets) {
       const rings = f.rings.map((r) => r.map(ll));
       if (!rings.length) continue;
       const on = selNos.has(f.no);
