@@ -306,9 +306,10 @@
       if (!rings.length) continue;
       const on = selNos.has(f.no);
       const part = base.parts.find((p2) => p2.no === f.partNo);
+      // rette flater som deler kanter med naboflatene: helt fylt, tynn hvit kant, ingen ekstra forenkling i Leaflet
       const poly = L.polygon(rings, on
-        ? { color: '#ffffff', weight: 1, opacity: 0.8, fillColor: colOf(f), fillOpacity: 0.5 }
-        : { color: '#ffffff', weight: 1.5, opacity: 0.9, dashArray: '4 4', fillColor: '#6b7a88', fillOpacity: 0.28 }).addTo(resultLayer);
+        ? { color: '#ffffff', weight: 1.25, opacity: 0.9, fillColor: colOf(f), fillOpacity: 0.62, smoothFactor: 0, lineJoin: 'miter' }
+        : { color: '#ffffff', weight: 1.25, opacity: 0.85, dashArray: '4 4', fillColor: '#6b7a88', fillOpacity: 0.4, smoothFactor: 0, lineJoin: 'miter' }).addTo(resultLayer);
       poly.bindTooltip(on
         ? `Flate ${f.no}: ${fmt(f.area, 1)} m², ${fmt(f.pitch, 1)}°, faller mot ${RoofEngine.DIR_NAMES[f.dir] || 'flatt'}`
         : `${part ? part.label : 'Del'}: ${fmt(part ? part.area : f.area, 0)} m² – ikke med. Klikk for å ta med.`, { sticky: true });
@@ -317,9 +318,9 @@
       if (on && f.area >= 2) L.marker(ll([f.cx, f.cy]), { icon: L.divIcon({ className: 'facetLabel', html: String(f.no) }), interactive: false }).addTo(resultLayer);
     }
     const edgeStyle = { takfot: { color: '#27b4d8', weight: 5 }, gavl: { color: '#ffffff', weight: 2.5, dashArray: '7 6' }, topp: { color: '#ffffff', weight: 2.5 }, flat: { color: '#ffffff', weight: 3 }, ukjent: { color: '#ffffff', weight: 2 } };
-    for (const e of res.edges) L.polyline([ll(e.a), ll(e.b)], Object.assign({ opacity: 0.95, interactive: false, lineCap: 'round' }, edgeStyle[e.type] || edgeStyle.ukjent)).addTo(resultLayer);
+    for (const e of res.edges) L.polyline([ll(e.a), ll(e.b)], Object.assign({ opacity: 0.95, interactive: false, lineCap: 'round', smoothFactor: 0 }, edgeStyle[e.type] || edgeStyle.ukjent)).addTo(resultLayer);
     const lineStyle = { 'møne': { color: '#ff6a13', weight: 5 }, grat: { color: '#f2c200', weight: 4 }, kilrenne: { color: '#3b82f6', weight: 5 } };
-    for (const l of res.lines) L.polyline([ll(l.a), ll(l.b)], Object.assign({ opacity: 0.95, lineCap: 'round' }, lineStyle[l.type])).bindTooltip(`${cap(l.type)}: ${fmt(l.length, 1)} m`, { sticky: true }).addTo(resultLayer);
+    for (const l of res.lines) L.polyline((l.pts || [l.a, l.b]).map(ll), Object.assign({ opacity: 0.95, lineCap: 'round', lineJoin: 'round', smoothFactor: 0 }, lineStyle[l.type])).bindTooltip(`${cap(l.type)}: ${fmt(l.length, 1)} m`, { sticky: true }).addTo(resultLayer);
     $('legend').hidden = false;
     $('legendProp').hidden = !current.property;
     if (fit) {
@@ -416,7 +417,7 @@
 
   function selectFacet(no) {
     $('rFacets').querySelectorAll('tr').forEach((tr) => tr.classList.toggle('sel', +tr.dataset.no === no));
-    facetPolys.forEach((p, n) => p.setStyle({ weight: n === no ? 4 : 1, fillOpacity: n === no ? 0.75 : 0.35 }));
+    facetPolys.forEach((p, n) => p.setStyle({ weight: n === no ? 3.5 : 1.25, fillOpacity: n === no ? 0.82 : 0.45 }));
   }
 
   function renderSafety() {

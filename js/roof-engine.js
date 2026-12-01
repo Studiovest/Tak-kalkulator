@@ -11,6 +11,10 @@
  *  7. Takkant: konturlinje (marching squares, subpiksel) ved halv takfothøyde.
  *  8. Per flate: helning, retning, projisert og faktisk (skrått) areal, usikkerhet.
  *  9. Kanter: takfot (takrenne), gavl/vindski, toppkant; linjer: møne, grat, kilrenne.
+ * 10. Kartvisning: flatekartet gjøres om til polygoner med rette kanter. Grenser mellom flater i samme
+ *     takdel følger skjæringslinjen mellom planene; takkant og sprang tilpasses rette linjer rettet inn
+ *     etter flatens strøk/fall. Naboflater deler kanter og hjørner, så fargen fyller helt ut til linjene.
+ *     Takfot-, gavl- og mønelengder måles på disse rette kantene.
  */
 (function (root) {
   'use strict';
@@ -90,6 +94,695 @@
       if (md > tol) { keep[mi] = 1; stack.push([s, mi], [mi, e]); }
     }
     return pts.filter((_, i) => keep[i]);
+  }
+
+  // ---------- rette takflater (vektorisering av flatekartet) ----------
+  // Gjør flatekartet (én flateetikett per celle) om til polygoner med rette kanter, der naboflater deler
+  // nøyaktig de samme kantene og hjørnene (ingen glipper eller overlapp):
+  //  - grensen mellom to flater i samme takdel følger skjæringslinjen mellom planene (møne, grat, kilrenne)
+  //  - takkant og sprang tilpasses rette linjer (minste kvadraters), rettet inn etter flatens strøk/fall
+  //    eller byggets hovedretning når avviket er lite
+  //  - hjørner der flere kanter møtes = minste kvadraters skjæringspunkt for linjene
+  function shoelace(p) {
+    let s = 0;
+    for (let i = 0, j = p.length - 1; i < p.length; j = i++) s += p[j][0] * p[i][1] - p[i][0] * p[j][1];
+    return s / 2; // positiv = mot klokka (y opp)
+  }
+  function dpIdx(pts, tol) {
+    // Douglas–Peucker på åpen kjede, returnerer indekser som beholdes
+    const n = pts.length;
+    if (n <= 2) return n === 2 ? [0, 1] : [0];
+    const keep = new Uint8Array(n);
+    keep[0] = keep[n - 1] = 1;
+    const stack = [[0, n - 1]];
+    while (stack.length) {
+      const [s, e] = stack.pop();
+      let md = -1, mi = -1;
+      for (let i = s + 1; i < e; i++) {
+        const d = distToSeg(pts[i][0], pts[i][1], pts[s][0], pts[s][1], pts[e][0], pts[e][1]);
+        if (d > md) { md = d; mi = i; }
+      }
+      if (md > tol) { keep[mi] = 1; stack.push([s, mi], [mi, e]); }
+    }
+    const out = [];
+    for (let i = 0; i < n; i++) if (keep[i]) out.push(i);
+    return out;
+  }
+  const PI = Math.PI;
+  const angDiff180 = (a, b) => { let d = Math.abs(a - b) % PI; return d > PI / 2 ? PI - d : d; };
+
+  // Rydder flatekartet før vektorisering: tetter små hull, flytter små løsrevne biter og enkeltceller
+  // til naboflaten (gir færre, renere kanter).
+  function cleanLabels(lab, w, h, res) {
+    const N = w * h;
+    const minCells = Math.max(3, Math.round(1.0 / (res * res)));
+    const comp = new Int32Array(N).fill(-1);
+    const comps = [];
+    const bestOf = new Map();
+    for (let i = 0; i < N; i++) {
+      if (comp[i] >= 0) continue;
+      const L0 = lab[i], id = comps.length;
+      const cells = [i];
+      comp[i] = id;
+      let border = false;
+      for (let q = 0; q < cells.length; q++) {
+        const j = cells[q], r = (j / w) | 0, c = j % w;
+        if (r === 0 || c === 0 || r === h - 1 || c === w - 1) border = true;
+        if (c > 0 && comp[j - 1] < 0 && lab[j - 1] === L0) { comp[j - 1] = id; cells.push(j - 1); }
+        if (c < w - 1 && comp[j + 1] < 0 && lab[j + 1] === L0) { comp[j + 1] = id; cells.push(j + 1); }
+        if (r > 0 && comp[j - w] < 0 && lab[j - w] === L0) { comp[j - w] = id; cells.push(j - w); }
+        if (r < h - 1 && comp[j + w] < 0 && lab[j + w] === L0) { comp[j + w] = id; cells.push(j + w); }
+      }
+      comps.push({ L: L0, cells, border });
+      if (L0 >= 0 && (!bestOf.has(L0) || comps[bestOf.get(L0)].cells.length < cells.length)) bestOf.set(L0, id);
+    }
+    for (let id = 0; id < comps.length; id++) {
+      const cp = comps[id];
+      if (cp.cells.length >= minCells) continue;
+      if (cp.L < 0 ? cp.border : bestOf.get(cp.L) === id) continue;
+      const votes = new Map();
+      for (const j of cp.cells) {
+        const r = (j / w) | 0, c = j % w;
+        for (const k of [c > 0 ? j - 1 : -1, c < w - 1 ? j + 1 : -1, r > 0 ? j - w : -1, r < h - 1 ? j + w : -1]) {
+          if (k < 0 || comp[k] === id) continue;
+          votes.set(lab[k], (votes.get(lab[k]) || 0) + 1);
+        }
+      }
+      let best = cp.L, bv = 0;
+      for (const [L1, v] of votes) if (v > bv && (cp.L >= 0 || L1 >= 0)) { bv = v; best = L1; }
+      for (const j of cp.cells) lab[j] = best;
+    }
+    // enkeltceller omgitt av en annen flate på tre sider
+    const src = lab.slice();
+    for (let r = 1; r < h - 1; r++) for (let c = 1; c < w - 1; c++) {
+      const i = r * w + c;
+      if (src[i] < 0) continue;
+      const nb = [src[i - 1], src[i + 1], src[i - w], src[i + w]];
+      for (const M of nb) {
+        if (M < 0 || M === src[i]) continue;
+        if (nb.filter((v) => v === M).length >= 3) { lab[i] = M; break; }
+      }
+    }
+  }
+
+  function vectorizeFacets(o) {
+    const { w, h, x0, y0, res, planes, partOf, frac } = o;
+    const lab = o.lab;
+    const F = planes.length;
+    const W1 = w + 1;
+    const Lb = (r, c) => (r < 0 || r >= h || c < 0 || c >= w) ? -1 : lab[r * w + c];
+    const X = (c) => x0 + c * res, Y = (r) => y0 - r * res;
+    const hEdge = (r, c) => c >= 0 && c < w && r >= 0 && r <= h && Lb(r - 1, c) !== Lb(r, c);
+    const vEdge = (r, c) => r >= 0 && r < h && c >= 0 && c <= w && Lb(r, c - 1) !== Lb(r, c);
+    const degree = (r, c) => (hEdge(r, c - 1) ? 1 : 0) + (hEdge(r, c) ? 1 : 0) + (vEdge(r - 1, c) ? 1 : 0) + (vEdge(r, c) ? 1 : 0);
+    const isNode = (r, c) => degree(r, c) >= 3;
+    const visH = new Uint8Array((h + 1) * w), visV = new Uint8Array(h * W1);
+    const DR = [0, 1, 0, -1], DC = [1, 0, -1, 0]; // øst, sør, vest, nord
+    // kant ut fra hjørne (r,c) i retning d, med celle til venstre (l) og høyre (q) for gangretningen
+    function edgeOf(r, c, d) {
+      switch (d) {
+        case 0: return { ok: hEdge(r, c), vis: visH, vi: r * w + c, lr: r - 1, lc: c, qr: r, qc: c };
+        case 1: return { ok: vEdge(r, c), vis: visV, vi: r * W1 + c, lr: r, lc: c, qr: r, qc: c - 1 };
+        case 2: return { ok: hEdge(r, c - 1), vis: visH, vi: r * w + c - 1, lr: r, lc: c - 1, qr: r - 1, qc: c - 1 };
+        default: return { ok: vEdge(r - 1, c), vis: visV, vi: (r - 1) * W1 + c, lr: r - 1, lc: c - 1, qr: r - 1, qc: c };
+      }
+    }
+    const inGrid = (r, c) => r >= 0 && r < h && c >= 0 && c < w;
+    function sample(e, r, c, d) {
+      let px = (X(c) + X(c + DC[d])) / 2, py = (Y(r) + Y(r + DR[d])) / 2;
+      const la = Lb(e.lr, e.lc), lq = Lb(e.qr, e.qc);
+      if ((la < 0) !== (lq < 0)) {
+        // takkant: subpiksel posisjon (samme terskel som arealberegningen)
+        const inL = la >= 0;
+        const ir = inL ? e.lr : e.qr, ic = inL ? e.lc : e.qc, orr = inL ? e.qr : e.lr, oc = inL ? e.qc : e.lc;
+        if (inGrid(orr, oc) && inGrid(ir, ic)) {
+          const t = frac(ir * w + ic, orr * w + oc);
+          const ix = x0 + (ic + 0.5) * res, iy = y0 - (ir + 0.5) * res;
+          px = ix + (oc - ic) * res * t; py = iy - (orr - ir) * res * t;
+        }
+      }
+      return [px, py];
+    }
+    // --- 1. kjeder mellom knutepunkter
+    const chains = [];
+    function walk(r, c, d, loop) {
+      const sr = r, sc = c;
+      const e0 = edgeOf(r, c, d);
+      const left = Lb(e0.lr, e0.lc), right = Lb(e0.qr, e0.qc);
+      const pts = [];
+      let n = 0;
+      for (let guard = 0; guard < 4 * (w + 1) * (h + 1); guard++) {
+        const e = edgeOf(r, c, d);
+        e.vis[e.vi] = 1;
+        pts.push(sample(e, r, c, d));
+        r += DR[d]; c += DC[d]; n++;
+        if (loop ? (r === sr && c === sc) : isNode(r, c)) break;
+        const back = (d + 2) % 4;
+        let nd = -1;
+        for (let k = 0; k < 4; k++) { if (k === back) continue; const e2 = edgeOf(r, c, k); if (e2.ok && !e2.vis[e2.vi]) { nd = k; break; } }
+        if (nd < 0) break;
+        d = nd;
+      }
+      chains.push({ a: sr * W1 + sc, b: r * W1 + c, left, right, pts, n, loop, closedOk: loop && r === sr && c === sc });
+    }
+    for (let r = 0; r <= h; r++) for (let c = 0; c <= w; c++) {
+      if (!isNode(r, c)) continue;
+      for (let d = 0; d < 4; d++) { const e = edgeOf(r, c, d); if (e.ok && !e.vis[e.vi]) walk(r, c, d, false); }
+    }
+    for (let r = 0; r <= h; r++) for (let c = 0; c < w; c++) if (hEdge(r, c) && !visH[r * w + c]) walk(r, c, 0, true);
+    for (let r = 0; r < h; r++) for (let c = 0; c <= w; c++) if (vEdge(r, c) && !visV[r * W1 + c]) walk(r, c, 1, true);
+    for (const ch of chains) if (ch.loop && !ch.closedOk) return null;
+
+    const cornerXY = (id) => [X(id % W1), Y(Math.floor(id / W1))];
+
+    // --- 2. slå sammen knutepunkter forbundet med svært korte kjeder (f.eks. der fire flater møtes)
+    const mergeLen = Math.max(0.6, 2.5 * res), maxGroup = Math.max(1.0, 4 * res);
+    const par = new Map(), gbox = new Map();
+    const find = (x) => { let r0 = x; while (par.has(r0) && par.get(r0) !== r0) r0 = par.get(r0); let y = x; while (par.has(y) && par.get(y) !== r0) { const nx = par.get(y); par.set(y, r0); y = nx; } return r0; };
+    const boxOf = (g) => { if (!gbox.has(g)) { const p = cornerXY(g); gbox.set(g, [p[0], p[1], p[0], p[1]]); } return gbox.get(g); };
+    const shortCh = chains.filter((ch) => !ch.loop && ch.n * res < mergeLen).sort((p, q) => p.n - q.n);
+    for (const ch of shortCh) {
+      const ga = find(ch.a), gb = find(ch.b);
+      if (ga === gb) continue;
+      const A = boxOf(ga), B = boxOf(gb);
+      const U = [Math.min(A[0], B[0]), Math.min(A[1], B[1]), Math.max(A[2], B[2]), Math.max(A[3], B[3])];
+      if (Math.hypot(U[2] - U[0], U[3] - U[1]) > maxGroup) continue;
+      par.set(ga, ga); par.set(gb, ga); gbox.set(ga, U);
+    }
+    for (const ch of chains) { ch.ga = ch.loop ? -1 : find(ch.a); ch.gb = ch.loop ? -1 : find(ch.b); }
+    const kept = chains.filter((ch) => ch.loop || !(ch.ga === ch.gb && ch.n * res < mergeLen));
+
+    // --- 3. linjetilpasning per kjede
+    const tol = Math.max(0.3, 1.3 * res);
+    const minSeg = Math.max(0.5, 2 * res);
+    const planeLineCache = new Map();
+    function planeLine(A, B) {
+      const key = A < B ? A + ':' + B : B + ':' + A;
+      if (planeLineCache.has(key)) return planeLineCache.get(key);
+      const p = planes[A], q = planes[B];
+      const n1 = [-p.a, -p.b, 1], n2 = [-q.a, -q.b, 1];
+      const l1 = Math.hypot(...n1), l2 = Math.hypot(...n2);
+      const cosv = (n1[0] * n2[0] + n1[1] * n2[1] + 1) / (l1 * l2);
+      let out = null;
+      const gx = p.a - q.a, gy = p.b - q.b, s = Math.hypot(gx, gy);
+      if (Math.acos(Math.min(1, cosv)) * DEG >= 6 && s > 1e-6) {
+        const nx = gx / s, ny = gy / s;
+        out = { nx, ny, d: nx * x0 + ny * y0 - (p.c - q.c) / s, plane: true };
+      }
+      planeLineCache.set(key, out);
+      return out;
+    }
+    const resid = (ln, p) => ln.nx * p[0] + ln.ny * p[1] - ln.d;
+    function fitsLine(ln, pts) {
+      if (!ln || !pts.length) return false;
+      const r = pts.map((p) => Math.abs(resid(ln, p))).sort((a, b) => a - b);
+      const mean = r.reduce((s, v) => s + v, 0) / r.length;
+      return mean <= Math.max(0.22, 1.0 * res) && r[Math.floor(0.85 * (r.length - 1))] <= Math.max(0.45, 2 * res);
+    }
+    // retninger å rette inn mot (vinkel mod pi): strøk og fall for skrå flater, og takdelens hovedretning
+    const facetDirs = planes.map((p) => {
+      const s = Math.hypot(p.a, p.b);
+      if (Math.atan(s) * DEG <= 6) return [];
+      const strike = Math.atan2(p.a, -p.b);
+      return [((strike % PI) + PI) % PI, ((strike + PI / 2) % PI + PI) % PI];
+    });
+    const partDir = new Map();
+    {
+      const acc = new Map();
+      const add = (pid, ang, wt) => { const a = acc.get(pid) || [0, 0, 0]; a[0] += wt * Math.cos(4 * ang); a[1] += wt * Math.sin(4 * ang); a[2] += wt; acc.set(pid, a); };
+      // fra skrå flater (arealvektet via antall celler)
+      const cnt = new Float64Array(F);
+      for (let i = 0; i < lab.length; i++) if (lab[i] >= 0) cnt[lab[i]]++;
+      for (let k = 0; k < F; k++) if (facetDirs[k].length) add(partOf[k], facetDirs[k][0], cnt[k]);
+      // fra takkant (råsegmenter) for deler uten skrå flater
+      for (const ch of kept) {
+        const f = ch.left >= 0 ? ch.left : ch.right;
+        if (f < 0 || (ch.left >= 0 && ch.right >= 0)) continue;
+        const ix = dpIdx(ch.pts, tol);
+        for (let k = 1; k < ix.length; k++) {
+          const A = ch.pts[ix[k - 1]], B = ch.pts[ix[k]];
+          const Lh = Math.hypot(B[0] - A[0], B[1] - A[1]);
+          if (Lh > 1) add('edge:' + partOf[f], Math.atan2(B[1] - A[1], B[0] - A[0]), Lh * Lh);
+        }
+      }
+      // samlet retning fra alle skrå flater (bygg på samme tomt står som regel parallelt)
+      let gx = 0, gy = 0;
+      for (let k = 0; k < F; k++) if (facetDirs[k].length) { gx += cnt[k] * Math.cos(4 * facetDirs[k][0]); gy += cnt[k] * Math.sin(4 * facetDirs[k][0]); }
+      const thG = gx || gy ? ((Math.atan2(gy, gx) / 4) % (PI / 2) + PI / 2) % (PI / 2) : null;
+      const pids = new Set(partOf);
+      for (const pid of pids) {
+        let a = acc.get(pid);
+        const fromPlanes = !!(a && a[2] > 0);
+        if (!fromPlanes) a = acc.get('edge:' + pid);
+        if (!a || a[2] <= 0) { if (thG !== null) partDir.set(pid, [thG, thG + PI / 2]); continue; }
+        const R = Math.hypot(a[0], a[1]) / a[2];
+        let th = ((Math.atan2(a[1], a[0]) / 4) % (PI / 2) + PI / 2) % (PI / 2);
+        if (!fromPlanes && thG !== null) {
+          const d = Math.abs(th - thG) % (PI / 2);
+          if (Math.min(d, PI / 2 - d) < 12 / DEG || R < 0.25) th = thG;
+        } else if (R < 0.25) continue;
+        partDir.set(pid, [th, th + PI / 2]);
+      }
+    }
+    function fitLine(pts, cand, segLen) {
+      const n = pts.length;
+      if (n < 2) return null;
+      let mx = 0, my = 0;
+      for (const p of pts) { mx += p[0]; my += p[1]; }
+      mx /= n; my /= n;
+      let sxx = 0, syy = 0, sxy = 0;
+      for (const p of pts) { const dx = p[0] - mx, dy = p[1] - my; sxx += dx * dx; syy += dy * dy; sxy += dx * dy; }
+      let phi = 0.5 * Math.atan2(2 * sxy, sxx - syy);
+      phi = ((phi % PI) + PI) % PI;
+      const lim = (segLen >= 3 ? 12 : segLen >= 1.5 ? 18 : 25) / DEG;
+      let best = null, bd = lim;
+      for (const a of cand) { const dd = angDiff180(phi, a); if (dd < bd) { bd = dd; best = a; } }
+      if (best !== null) phi = best;
+      const nx = -Math.sin(phi), ny = Math.cos(phi);
+      return { nx, ny, d: nx * mx + ny * my, phi, snapped: best !== null, plane: false };
+    }
+    const lineAngle = (ln) => ((Math.atan2(ln.nx, -ln.ny) % PI) + PI) % PI;
+    function segPts(pts, i0, i1, closedN) {
+      // punkter mellom bruddpunktene, uten de nærmeste ved hjørnene (avrundede hjørner)
+      const idx = [];
+      if (closedN) { for (let i = i0; ; i = (i + 1) % closedN) { idx.push(i); if (i === i1) break; } }
+      else for (let i = i0; i <= i1; i++) idx.push(i);
+      const k = Math.round(Math.min(0.45, 0.2 * idx.length * res) / res);
+      const core = idx.length - 2 * k >= 3 ? idx.slice(k, idx.length - k) : idx;
+      return core.map((i) => pts[i]);
+    }
+    const plen = (A, B) => Math.hypot(B[0] - A[0], B[1] - A[1]);
+
+    // linje med gitt retning: trimmet middel av avstandene (robust mot hakk i takkanten)
+    function fixedLine(P, phi, snapped) {
+      const nx = -Math.sin(phi), ny = Math.cos(phi);
+      const o = P.map((p) => nx * p[0] + ny * p[1]).sort((a, b) => a - b);
+      const k = Math.floor(o.length * 0.15);
+      const core = o.length - 2 * k >= 3 ? o.slice(k, o.length - k) : o;
+      return { nx, ny, d: core.reduce((t, v) => t + v, 0) / core.length, phi, snapped, plane: false };
+    }
+    function robustFit(P, cand, len) {
+      let ln = fitLine(P, cand, len);
+      if (!ln || P.length < 6) return ln;
+      const r = P.map((p) => Math.abs(resid(ln, p)));
+      const med = r.slice().sort((a, b) => a - b)[Math.floor(r.length / 2)];
+      const keep = P.filter((_, i) => r[i] <= Math.max(2.5 * med, 0.08));
+      return keep.length >= 3 ? fitLine(keep, cand, len) : ln;
+    }
+    const tlsAngle = (P) => {
+      let mx = 0, my = 0;
+      for (const p of P) { mx += p[0]; my += p[1]; }
+      mx /= P.length; my /= P.length;
+      let sxx = 0, syy = 0, sxy = 0;
+      for (const p of P) { const dx = p[0] - mx, dy = p[1] - my; sxx += dx * dx; syy += dy * dy; sxy += dx * dy; }
+      return ((0.5 * Math.atan2(2 * sxy, sxx - syy)) % PI + PI) % PI;
+    };
+    const minRun = Math.max(0.9, 3.5 * res);
+    // Deler kjeden i strekk med samme retningsklasse (strøk, fall, hovedretning, planskjæring eller fri),
+    // og tilpasser én rett linje per strekk.
+    function runSegs(pts, closed, cand, light) {
+      const N = pts.length;
+      if (N < 3) return null;
+      const s = new Float64Array(N);
+      for (let k = 1; k < N; k++) s[k] = s[k - 1] + plen(pts[k - 1], pts[k]);
+      const total = closed ? s[N - 1] + plen(pts[N - 1], pts[0]) : s[N - 1];
+      if (closed && total < 4 * minRun) return null;
+      const ad = (a, b) => { const d = Math.abs(s[a] - s[b]); return closed ? Math.min(d, total - d) : d; };
+      const win = (k, R) => {
+        const idx = [k];
+        for (let g = 1; g < N; g++) { let j = k - g; if (j < 0) { if (!closed) break; j += N; } if (ad(j, k) > R) break; idx.push(j); }
+        for (let g = 1; g < N; g++) { let j = k + g; if (j >= N) { if (!closed) break; j -= N; } if (ad(j, k) > R) break; idx.push(j); }
+        return idx;
+      };
+      const Wt = Math.max(0.9, 3 * res), lim = 25 / DEG;
+      const cls = new Int32Array(N);
+      for (let k = 0; k < N; k++) {
+        const phi = tlsAngle(win(k, Wt).map((j) => pts[j]));
+        let best = -1, bd = lim;
+        cand.forEach((cd, ci) => { const dd = angDiff180(phi, cd.ang); if (dd < bd) { bd = dd; best = ci; } });
+        cls[k] = best;
+      }
+      const cl = new Int32Array(N);
+      for (let k = 0; k < N; k++) {
+        const cnt = new Map();
+        for (const j of win(k, Math.max(0.5, 2 * res))) cnt.set(cls[j], (cnt.get(cls[j]) || 0) + 1);
+        let b = cls[k], bv = 0;
+        for (const [c, v] of cnt) if (v > bv) { bv = v; b = c; }
+        cl[k] = b;
+      }
+      let start = 0;
+      if (closed) {
+        start = -1;
+        for (let k = 0; k < N; k++) if (cl[k] !== cl[(k + N - 1) % N]) { start = k; break; }
+        if (start < 0) return null;
+      }
+      const idxAt = (q) => (((start + q) % N) + N) % N;
+      const sq = new Float64Array(N);
+      for (let q = 1; q < N; q++) sq[q] = sq[q - 1] + plen(pts[idxAt(q - 1)], pts[idxAt(q)]);
+      const sU = (q) => { const m = ((q % N) + N) % N; return sq[m] + Math.floor(q / N) * total; };
+      let runs = [];
+      for (let q = 0; q < N; q++) {
+        const c = cl[idxAt(q)];
+        if (runs.length && runs[runs.length - 1].c === c) runs[runs.length - 1].q1 = q;
+        else runs.push({ c, q0: q, q1: q });
+      }
+      const rlen = (r) => sU(r.q1) - sU(r.q0) + res;
+      const mergeSame = () => {
+        for (let k = 0; k + 1 < runs.length; k++) if (runs[k].c === runs[k + 1].c) { runs[k].q1 = runs[k + 1].q1; runs.splice(k + 1, 1); k--; }
+        if (closed && runs.length > 1 && runs[0].c === runs[runs.length - 1].c) { runs[runs.length - 1].q1 = runs[0].q1 + N; runs.shift(); }
+      };
+      mergeSame();
+      for (let guard = 0; guard < 4 * N; guard++) {
+        if (runs.length <= (closed ? 3 : 1)) break;
+        let mi = -1, ml = minRun;
+        runs.forEach((r, k) => { const L0 = rlen(r); if (L0 < ml) { ml = L0; mi = k; } });
+        if (mi < 0) break;
+        const r = runs[mi];
+        const prev = mi > 0 ? mi - 1 : (closed ? runs.length - 1 : -1);
+        const next = mi < runs.length - 1 ? mi + 1 : (closed ? 0 : -1);
+        const mid = Math.floor((r.q0 + r.q1) / 2);
+        if (prev < 0) runs[next].q0 = r.q0;
+        else if (next < 0) runs[prev].q1 = r.q1;
+        else {
+          runs[prev].q1 = mi === 0 ? mid + N : mid;
+          runs[next].q0 = mi === runs.length - 1 ? mid + 1 - N : mid + 1;
+        }
+        runs.splice(mi, 1);
+        mergeSame();
+      }
+      // korte frie strekk (avrundede hjørner, tre over takkanten) mellom to rettede strekk: la naboene møtes
+      for (let guard = 0; guard < 4 * N; guard++) {
+        let did = false;
+        for (let k = 0; k < runs.length; k++) {
+          const r = runs[k];
+          if (r.c !== -1 || rlen(r) > 2.5 || runs.length <= (closed ? 3 : 1)) continue;
+          const kp = k > 0 ? k - 1 : (closed ? runs.length - 1 : -1);
+          const kn = k < runs.length - 1 ? k + 1 : (closed ? 0 : -1);
+          if (kp === kn) continue;
+          const mid = Math.floor((r.q0 + r.q1) / 2);
+          if (kp < 0) { if (runs[kn].c < 0) continue; runs[kn].q0 = r.q0; }
+          else if (kn < 0) { if (runs[kp].c < 0) continue; runs[kp].q1 = r.q1; }
+          else {
+            if (runs[kp].c < 0 || runs[kn].c < 0) continue;
+            if (angDiff180(cand[runs[kp].c].ang, cand[runs[kn].c].ang) < 30 / DEG) continue;
+            runs[kp].q1 = k === 0 ? mid + N : mid;
+            runs[kn].q0 = k === runs.length - 1 ? mid + 1 - N : mid + 1;
+          }
+          runs.splice(k, 1); did = true; break;
+        }
+        if (!did) break;
+        mergeSame();
+      }
+      if (closed && runs.length < 3) return null;
+      // frie strekk kan inneholde hjørner: del med Douglas–Peucker
+      const out = [];
+      for (const r of runs) {
+        if (r.c >= 0 || rlen(r) < 2 * minRun) { out.push(r); continue; }
+        const P = [];
+        for (let q = r.q0; q <= r.q1; q++) P.push(pts[idxAt(q)]);
+        const ix = dpIdx(P, tol);
+        for (let k = 1; k < ix.length; k++) out.push({ c: -1, q0: r.q0 + (k === 1 ? 0 : ix[k - 1] + 1), q1: r.q0 + ix[k] });
+      }
+      const fitRun = (r) => {
+        const L0 = rlen(r);
+        const trim = Math.round(Math.min(0.35, 0.2 * L0) / res);
+        let P = [];
+        for (let q = r.q0 + trim; q <= r.q1 - trim; q++) P.push(pts[idxAt(q)]);
+        if (P.length < 3) { P = []; for (let q = r.q0; q <= r.q1; q++) P.push(pts[idxAt(q)]); }
+        let line;
+        const cd = r.c >= 0 ? cand[r.c] : null;
+        if (cd && cd.plane) line = fitsLine(cd.plane, P) ? cd.plane : fixedLine(P, cd.ang, true);
+        else if (cd) line = fixedLine(P, cd.ang, true);
+        else line = robustFit(P, cand.map((c) => c.ang), L0);
+        return { i0: idxAt(r.q0), i1: idxAt(r.q1), q0: r.q0, q1: r.q1, c: r.c, line, len: L0 };
+      };
+      let segs = out.map(fitRun);
+      // nesten parallelle naboer med lite sprang: slå sammen (unngår små trappetrinn i rette kanter)
+      for (let guard = 0; guard < 4 * N; guard++) {
+        let did = false;
+        for (let k = 0; k < segs.length && segs.length > (closed ? 3 : 1); k++) {
+          const k2 = k + 1 < segs.length ? k + 1 : (closed ? 0 : -1);
+          if (k2 < 0 || k2 === k) continue;
+          const a = segs[k], b = segs[k2];
+          if (!a.line || !b.line || a.line.plane || b.line.plane) continue;
+          if (angDiff180(lineAngle(a.line), lineAngle(b.line)) > 8 / DEG) continue;
+          const bp = pts[b.i0];
+          const pb = [bp[0] - resid(b.line, bp) * b.line.nx, bp[1] - resid(b.line, bp) * b.line.ny];
+          if (Math.abs(resid(a.line, pb)) > 0.5) continue;
+          const r = { c: a.len >= b.len ? a.c : b.c, q0: a.q0, q1: k2 === 0 ? b.q1 + N : b.q1 };
+          const m = fitRun(r);
+          segs.splice(k, 1, m);
+          segs.splice(k2 > k ? k + 1 : 0, 1);
+          did = true; break;
+        }
+        if (!did) break;
+      }
+      // Små hakk, tenner og sikksakk (hull i laserdata, rekkverk, tre over takkanten): fjern det korte stykket
+      // som endrer omrisset minst, så lenge endringen er under 1,5 m² og stykket er kortere enn 2,5 m.
+      const parL = (x, y) => x && y && x.line && y.line && !x.line.plane && !y.line.plane && angDiff180(lineAngle(x.line), lineAngle(y.line)) < 8 / DEG;
+      const ptsOf = (sg) => { const P = []; let q1 = sg.q1; while (q1 < sg.q0) q1 += N; for (let q = sg.q0; q <= q1; q++) P.push(pts[idxAt(q)]); return P; };
+      const unwrap = (x, y) => { let q1 = y.q1; while (q1 < x.q0) q1 += N; return q1; };
+      const isect = (l1, l2) => { const det = l1.nx * l2.ny - l1.ny * l2.nx; if (Math.abs(det) < Math.sin(20 / DEG)) return null; return [(l1.d * l2.ny - l2.d * l1.ny) / det, (l1.nx * l2.d - l2.nx * l1.d) / det]; };
+      const proj = (ln, p) => { const r = resid(ln, p); return [p[0] - r * ln.nx, p[1] - r * ln.ny]; };
+      for (let guard = 0; guard < (light ? 0 : 400); guard++) {
+        const n = segs.length;
+        if (n <= (closed ? 3 : 1)) break;
+        const g = (j) => closed ? segs[((j % n) + n) % n] : (j >= 0 && j < n ? segs[j] : null);
+        const J = (x, y) => joinVerts(x.line, y.line, pts[y.i0]);
+        let best = null;
+        for (let k = 0; k < n; k++) {
+          const S = g(k);
+          if (!S.line || S.line.plane) continue;
+          const A = g(k - 1), B = g(k + 1);
+          const jA = A ? J(A, S) : [pts[0]], jB = B ? J(S, B) : [pts[N - 1]];
+          const p1 = jA[jA.length - 1], p2 = jB[0];
+          if (Math.hypot(p2[0] - p1[0], p2[1] - p1[1]) > 2.5) continue;
+          let cost, apply;
+          if (A && B) {
+            const sA = g(k - 2) ? J(g(k - 2), A) : [pts[0]], eB = g(k + 2) ? J(B, g(k + 2)) : [pts[N - 1]];
+            const a0 = sA[sA.length - 1], b1 = eB[0];
+            const oldP = [a0].concat(jA, jB, [b1]);
+            if (parL(A, B) && !(A.line.plane || B.line.plane)) {
+              const base = A.len >= B.len ? A : B;
+              const ln = fixedLine(ptsOf(A).concat(ptsOf(B)), lineAngle(base.line), base.line.snapped);
+              cost = Math.abs(shoelace(oldP.concat([proj(ln, b1), proj(ln, a0)])));
+              apply = () => ({ rm: [k - 1, k, k + 1], seg: { i0: A.i0, i1: B.i1, q0: A.q0, q1: unwrap(A, B), c: base.c, line: ln, len: A.len + S.len + B.len } });
+            } else {
+              const X = isect(A.line, B.line);
+              if (!X || Math.hypot(X[0] - (p1[0] + p2[0]) / 2, X[1] - (p1[1] + p2[1]) / 2) > 3) continue;
+              cost = Math.abs(shoelace([a0].concat(jA, jB, [b1], [X])));
+              apply = () => {
+                const mid = S.q0 + Math.floor((unwrap(S, S) - S.q0) / 2);
+                return { rm: [k], extendA: [k - 1, mid], extendB: [k + 1, mid + 1] };
+              };
+            }
+          } else {
+            // endestykke i åpen kjede: naboen tar over, knutepunktet får hjørnet
+            const nb = A || B;
+            if (!nb || !nb.line) continue;
+            void proj;
+            // ny kant går rett fra knutepunktet til nabostykkets andre ende
+            const endP = A ? pts[N - 1] : pts[0], jp = A ? p1 : p2;
+            let far;
+            if (A) { const z = g(k - 2) ? J(g(k - 2), A) : [pts[0]]; far = z[z.length - 1]; }
+            else { const z = g(k + 2) ? J(B, g(k + 2)) : [pts[N - 1]]; far = z[0]; }
+            cost = Math.abs(shoelace([endP, jp, far]));
+            apply = () => (A ? { rm: [k], extendA: [k - 1, S.q1] } : { rm: [k], extendB: [k + 1, S.q0] });
+          }
+          if (cost <= 1.5 && (!best || cost < best.cost)) best = { cost, apply };
+        }
+        if (!best) break;
+        const op = best.apply();
+        const at = (j) => ((j % n) + n) % n;
+        if (op.extendA) { const x = segs[at(op.extendA[0])]; x.q1 = op.extendA[1] < x.q0 ? op.extendA[1] + N : op.extendA[1]; x.i1 = idxAt(x.q1); x.len = sU(x.q1) - sU(x.q0) + res; }
+        if (op.extendB) { const x = segs[at(op.extendB[0])]; x.q0 = op.extendB[1]; x.i0 = idxAt(x.q0); if (x.q1 < x.q0) x.q1 += N; x.len = sU(x.q1) - sU(x.q0) + res; }
+        if (op.seg) {
+          const first = at(op.rm[0]);
+          if (closed) { segs = segs.slice(first).concat(segs.slice(0, first)); segs.splice(0, 3, op.seg); }
+          else segs.splice(first, 3, op.seg);
+        } else segs.splice(at(op.rm[0]), 1);
+      }
+      // korte, ikke-rettede stubber inntil knutepunkt (avrundet hjørne): fjernes, hjørnet bestemmes av linjene
+      if (!closed && !light) {
+        // lengde målt på den tegnede kanten: fra knutepunktet til skjæringen med nabostykket
+        const geo = (sg, nb, first) => { const J0 = joinVerts(first ? sg.line : nb.line, first ? nb.line : sg.line, pts[first ? nb.i0 : sg.i0]); const p = first ? J0[0] : J0[J0.length - 1]; const e = first ? pts[0] : pts[N - 1]; return Math.hypot(p[0] - e[0], p[1] - e[1]); };
+        const chamfer = (sg, nb) => { const a = angDiff180(lineAngle(sg.line), lineAngle(nb.line)); return a > 15 / DEG && a < 75 / DEG; };
+        const stub = (sg, nb, first) => sg.line && nb.line && !sg.line.plane && ((d) => d <= 0.8 || (d <= 3.0 && !sg.line.snapped && chamfer(sg, nb)))(geo(sg, nb, first));
+        while (segs.length > 1 && stub(segs[0], segs[1], true)) { segs[1].q0 = 0; segs[1].i0 = 0; segs[1].len = sU(segs[1].q1) + res; segs.shift(); }
+        while (segs.length > 1 && stub(segs[segs.length - 1], segs[segs.length - 2], false)) { const x = segs[segs.length - 2]; x.q1 = N - 1; x.i1 = N - 1; x.len = sU(N - 1) - sU(x.q0) + res; segs.pop(); }
+      }
+      return segs;
+    }
+
+    for (const ch of kept) {
+      const A = ch.left, B = ch.right;
+      const internal = A >= 0 && B >= 0 && partOf[A] === partOf[B] ? planeLine(A, B) : null;
+      ch.kind = A < 0 || B < 0 ? 'outline' : internal ? 'internal' : (partOf[A] === partOf[B] ? 'same' : 'step');
+      const cand = [];
+      const addC = (ang, plane) => { if (!cand.some((c) => angDiff180(c.ang, ang) < 3 / DEG && !c.plane === !plane)) cand.push({ ang, plane: plane || null }); };
+      if (internal) addC(lineAngle(internal), internal);
+      for (const f of [A, B]) if (f >= 0) { for (const a of facetDirs[f]) addC(a); if (partDir.has(partOf[f])) for (const a of partDir.get(partOf[f])) addC(a); }
+      const pts = ch.loop ? ch.pts : [cornerXY(ch.a)].concat(ch.pts, [cornerXY(ch.b)]);
+      const N = pts.length;
+      ch.ptsAll = pts;
+      ch.cand = cand;
+      if (!ch.loop && internal && fitsLine(internal, ch.pts)) { ch.segs = [{ i0: 0, i1: N - 1, line: internal, len: ch.n * res }]; continue; }
+      if (!ch.loop && ch.n * res < 1.5 * minRun) {
+        const line = internal && fitsLine(internal, ch.pts) ? internal : robustFit(ch.pts, cand.map((c) => c.ang), ch.n * res);
+        ch.segs = [{ i0: 0, i1: N - 1, line, len: ch.n * res }];
+        continue;
+      }
+      const segs = runSegs(pts, ch.loop, cand);
+      if (!segs) {
+        if (ch.loop) { ch.segs = null; ch.raw = simplifyRing(pts, tol); continue; }
+        ch.segs = [{ i0: 0, i1: N - 1, line: robustFit(ch.pts, cand.map((c) => c.ang), ch.n * res), len: ch.n * res }];
+        continue;
+      }
+      ch.segs = segs;
+    }
+
+    // --- 4. knutepunkter: minste kvadraters skjæring av linjene som møtes
+    const wOf = (s) => !s || !s.line ? 0 : s.line.plane ? 3 : (s.line.snapped ? 1.5 : 1) * Math.min(1, s.len / 2);
+    const nodeAcc = new Map();
+    const addN = (g, s, corner) => {
+      let a = nodeAcc.get(g);
+      if (!a) { a = { A: [0, 0, 0], b: [0, 0], W: 0, cx: 0, cy: 0, nc: 0 }; nodeAcc.set(g, a); }
+      a.cx += corner[0]; a.cy += corner[1]; a.nc++;
+      const wt = wOf(s);
+      if (!wt) return;
+      const ln = s.line;
+      (a.lines || (a.lines = [])).push({ ln, wt });
+      a.A[0] += wt * ln.nx * ln.nx; a.A[1] += wt * ln.nx * ln.ny; a.A[2] += wt * ln.ny * ln.ny;
+      a.b[0] += wt * ln.nx * ln.d; a.b[1] += wt * ln.ny * ln.d; a.W += wt;
+    };
+    for (const ch of kept) {
+      if (ch.loop) continue;
+      const s0 = ch.segs ? ch.segs[0] : null, s1 = ch.segs ? ch.segs[ch.segs.length - 1] : null;
+      addN(ch.ga, s0, cornerXY(ch.a));
+      addN(ch.gb, s1, cornerXY(ch.b));
+    }
+    const nodePos = new Map();
+    const maxShift = Math.max(2.5, 8 * res);
+    for (const [g, a] of nodeAcc) {
+      const cx0 = a.cx / a.nc, cy0 = a.cy / a.nc;
+      const eps = 0.01 * a.W + 1e-6;
+      const A0 = a.A[0] + eps, A1 = a.A[1], A2 = a.A[2] + eps;
+      const b0 = a.b[0] + eps * cx0, b1 = a.b[1] + eps * cy0;
+      const det = A0 * A2 - A1 * A1;
+      let p = [cx0, cy0];
+      const L0 = a.lines || [];
+      const fit = (q) => L0.every((l) => Math.abs(resid(l.ln, q)) <= 0.6);
+      let ok = false;
+      if (Math.abs(det) > 1e-12) {
+        const q = [(b0 * A2 - b1 * A1) / det, (A0 * b1 - A1 * b0) / det];
+        if (Math.hypot(q[0] - cx0, q[1] - cy0) <= maxShift && fit(q)) { p = q; ok = true; }
+      }
+      if (!ok && L0.length >= 2) {
+        // linjene møtes ikke i ett punkt: bruk skjæringen mellom to linjer som flest/tyngst linjer stemmer med
+        let best = null;
+        for (let i = 0; i < L0.length; i++) for (let j = i + 1; j < L0.length; j++) {
+          const l1 = L0[i].ln, l2 = L0[j].ln;
+          const dt = l1.nx * l2.ny - l1.ny * l2.nx;
+          if (Math.abs(dt) < Math.sin(30 / DEG)) continue;
+          const q = [(l1.d * l2.ny - l2.d * l1.ny) / dt, (l1.nx * l2.d - l2.nx * l1.d) / dt];
+          const sh = Math.hypot(q[0] - cx0, q[1] - cy0);
+          if (sh > maxShift) continue;
+          const score = L0.reduce((t, l) => t + l.wt * Math.min(Math.abs(resid(l.ln, q)), 1.0), 0) + 0.15 * sh;
+          if (!best || score < best.score) best = { q, score };
+        }
+        if (best) p = best.q;
+      }
+      nodePos.set(g, p);
+    }
+
+    // --- 5. polylinje per kjede
+    function joinVerts(l1, l2, bp) {
+      if (!l1 || !l2) return [bp];
+      const det = l1.nx * l2.ny - l1.ny * l2.nx;
+      if (Math.abs(det) > Math.sin(20 / DEG)) {
+        const x = (l1.d * l2.ny - l2.d * l1.ny) / det, y = (l1.nx * l2.d - l2.nx * l1.d) / det;
+        if (Math.hypot(x - bp[0], y - bp[1]) < Math.max(1.5, 3 * tol)) return [[x, y]];
+      }
+      const pr = (ln) => { const r = resid(ln, bp); return [bp[0] - r * ln.nx, bp[1] - r * ln.ny]; };
+      return [pr(l1), pr(l2)];
+    }
+    // ch.poly = hjørnepunkter; ch.edgeLine[j] = linjen kant j (poly[j] -> poly[j+1]) ligger på (null = forbindelse)
+    function buildPoly(ch) {
+      if (ch.loop) {
+        if (!ch.segs) { ch.poly = ch.raw; ch.edgeLine = ch.raw.map(() => null); return; }
+        const S = ch.segs, poly = [], el = [];
+        for (let k = 0; k < S.length; k++) {
+          const J = joinVerts(S[(k + S.length - 1) % S.length].line, S[k].line, ch.ptsAll[S[k].i0]);
+          if (J.length === 2) { poly.push(J[0]); el.push(null); }
+          poly.push(J[J.length - 1]); el.push(S[k].line);
+        }
+        ch.poly = poly; ch.edgeLine = el;
+        return;
+      }
+      const poly = [nodePos.get(ch.ga)], el = [];
+      const S = ch.segs || [{ line: null }];
+      for (let k = 0; k + 1 < S.length; k++) {
+        const J = joinVerts(S[k].line, S[k + 1].line, ch.ptsAll[S[k + 1].i0]);
+        poly.push(J[0]); el.push(S[k].line);
+        if (J.length === 2) { poly.push(J[1]); el.push(null); }
+      }
+      poly.push(nodePos.get(ch.gb)); el.push(S[S.length - 1].line);
+      ch.poly = poly; ch.edgeLine = el;
+    }
+    // avvik mellom råkanten og den rette linjen (største avstand, ser bort fra 3 % verste punkter)
+    function deviation(ch) {
+      const P = ch.poly, m = ch.loop ? P.length : P.length - 1;
+      const d = ch.pts.map((q) => { let best = Infinity; for (let j = 0; j < m; j++) { const A = P[j], B = P[(j + 1) % P.length]; best = Math.min(best, distToSeg(q[0], q[1], A[0], A[1], B[0], B[1])); } return best; });
+      d.sort((x, y) => x - y);
+      return d[Math.floor(0.97 * (d.length - 1))];
+    }
+    const maxDev = Math.max(1.0, 3 * res);
+    for (const ch of kept) {
+      buildPoly(ch);
+      if (!ch.segs || ch.pts.length < 6 || deviation(ch) <= maxDev) continue;
+      const segs2 = runSegs(ch.ptsAll, ch.loop, ch.cand, true);
+      if (segs2) { ch.segs = segs2; buildPoly(ch); if (deviation(ch) <= maxDev) continue; }
+      // siste utvei: forenklet råkant (tro mot dataene)
+      if (ch.loop) { ch.segs = null; ch.raw = simplifyRing(ch.pts, tol); buildPoly(ch); continue; }
+      const ix = dpIdx(ch.ptsAll, tol);
+      ch.poly = [nodePos.get(ch.ga)].concat(ix.slice(1, -1).map((i) => ch.ptsAll[i]), [nodePos.get(ch.gb)]);
+      ch.edgeLine = ch.poly.slice(1).map(() => null);
+    }
+
+    // --- 6. ringer per flate (flaten til venstre = mot klokka)
+    const out = Array.from({ length: F }, () => ({ rings: [], area: 0, ok: true }));
+    const dirs = Array.from({ length: F }, () => []);
+    for (const ch of kept) {
+      if (ch.left >= 0) dirs[ch.left].push({ s: ch.ga, e: ch.gb, poly: ch.poly, loop: ch.loop });
+      if (ch.right >= 0) dirs[ch.right].push({ s: ch.gb, e: ch.ga, poly: ch.poly.slice().reverse(), loop: ch.loop });
+    }
+    for (let f = 0; f < F; f++) {
+      const list = dirs[f];
+      const used = new Uint8Array(list.length);
+      const byStart = new Map();
+      list.forEach((dc, k) => { if (dc.loop) return; if (!byStart.has(dc.s)) byStart.set(dc.s, []); byStart.get(dc.s).push(k); });
+      for (let k = 0; k < list.length; k++) {
+        if (used[k]) continue;
+        used[k] = 1;
+        const dc = list[k];
+        if (dc.loop) { if (dc.poly.length >= 3) out[f].rings.push(dc.poly.slice()); continue; }
+        const ring = dc.poly.slice(0, -1);
+        let cur = dc.e, guard = 0;
+        while (cur !== dc.s && guard++ < list.length + 2) {
+          const cands = (byStart.get(cur) || []).filter((j) => !used[j]);
+          if (!cands.length) { out[f].ok = false; break; }
+          const j = cands[0];
+          used[j] = 1;
+          ring.push(...list[j].poly.slice(0, -1));
+          cur = list[j].e;
+        }
+        if (cur !== dc.s) out[f].ok = false;
+        if (ring.length >= 3) out[f].rings.push(ring);
+      }
+      out[f].area = out[f].rings.reduce((s, r) => s + shoelace(r), 0);
+      out[f].rings.sort((p, q) => shoelace(q) - shoelace(p));
+    }
+    return { facets: out, chains: kept };
   }
 
   // ---------- statistikk ----------
@@ -1007,11 +1700,33 @@
     facets.forEach((f, k) => (f.no = k + 1));
     const idToFacet = new Map(facets.map((f) => [f.id, f]));
 
-    // polygon per flate (for kart)
-    for (const f of facets) {
+    // polygon per flate (for kart): rette kanter, felles kanter og hjørner med naboflatene
+    let vec = null;
+    {
+      const fIdx = new Map(facets.map((f, k) => [f.id, k]));
+      const lab = new Int32Array(N).fill(-1);
+      for (let i = 0; i < N; i++) if (roof[i] && fIdx.has(own[i])) lab[i] = fIdx.get(own[i]);
+      try {
+        cleanLabels(lab, w, h, res);
+        vec = vectorizeFacets({ w, h, x0, y0, res, lab, planes: facets.map((f) => f.plane), partOf: facets.map((f) => f.part), frac: edgeFrac });
+        if (vec) {
+          const cnt = new Float64Array(facets.length);
+          for (let i = 0; i < N; i++) if (lab[i] >= 0) cnt[lab[i]]++;
+          vec.facets.forEach((vf, k) => { vf.cellArea = cnt[k] * res * res; });
+        }
+      } catch (err) { vec = null; }
+    }
+    let vecOkArea = 0, vecAllArea = 0;
+    facets.forEach((f, k) => {
+      const v = vec ? vec.facets[k] : null;
+      const good = v && v.ok && v.rings.length && Math.abs(v.area - v.cellArea) <= Math.max(1.0, 0.15 * v.cellArea);
+      vecAllArea += f.projArea;
+      if (good) { f.rings = v.rings; f.polyArea = v.area; f.straight = true; vecOkArea += f.projArea; return; }
       const c = contours(w, h, x0, y0, res, (i) => own[i] === f.id, () => 0.5);
       f.rings = c.loops.map((l) => simplifyRing(l, Math.max(0.12, res * 0.6))).filter((l) => l.length >= 3);
-    }
+      f.straight = false;
+    });
+    const vecGood = vec && vecAllArea > 0 && vecOkArea / vecAllArea >= 0.9;
 
     // --- 10. takkanter
     const cellAt = (x, y) => {
@@ -1185,6 +1900,83 @@
       }
     }
     const lineSum = (t) => lines.filter((l) => l.type === t).reduce((s, l) => s + l.length, 0);
+    void lineSum;
+
+    // --- 11b. kanter og linjer fra de rette flatepolygonene (samme geometri som vises i kartet)
+    //  takkant: kant mot ikke-tak; sprang (vegg mellom to flater): kanten tilhører den øverste flaten;
+    //  planskjæring i samme takdel: møne, grat eller kilrenne.
+    if (vec) {
+      const newEdges = [], newLines = [];
+      const zAt = (pl, x, y) => pl.a * (x - ox) + pl.b * (y - oy) + pl.c;
+      const edgeFor = (f, A, B, step) => {
+        const Ls = Math.hypot(B[0] - A[0], B[1] - A[1]);
+        if (Ls < 0.05) return;
+        const ux = (B[0] - A[0]) / Ls, uy = (B[1] - A[1]) / Ls;
+        const nx = uy, ny = -ux; // utover (flaten ligger til venstre)
+        const sl = Math.hypot(f.plane.a, f.plane.b);
+        let type;
+        if (f.pitch <= 6 || sl < 1e-6) type = 'flat';
+        else {
+          const cosv = (-f.plane.a / sl) * nx + (-f.plane.b / sl) * ny;
+          type = cosv > 0.6 ? 'takfot' : cosv < -0.6 ? 'topp' : 'gavl';
+        }
+        newEdges.push({ a: A, b: B, length: Ls, type, facet: f.no, step });
+      };
+      for (const ch of vec.chains) {
+        const P = ch.poly;
+        if (!P || P.length < 2 || ch.kind === 'same') continue;
+        const nSeg = ch.loop ? P.length : P.length - 1;
+        const fL = ch.left >= 0 ? facets[ch.left] : null, fR = ch.right >= 0 ? facets[ch.right] : null;
+        let group = [];
+        const flushLine = () => {
+          if (!group.length) return;
+          const pts = [group[0][0]].concat(group.map((e) => e[1]));
+          group = [];
+          let Lh = 0, L3 = 0, bl = 0, bA = null, bB = null;
+          for (let j = 0; j + 1 < pts.length; j++) {
+            const A = pts[j], B = pts[j + 1];
+            const dx = B[0] - A[0], dy = B[1] - A[1], lh = Math.hypot(dx, dy);
+            Lh += lh; L3 += Math.hypot(lh, fL.plane.a * dx + fL.plane.b * dy);
+            if (lh > bl) { bl = lh; bA = A; bB = B; }
+          }
+          if (Lh < 0.5) return;
+          const ux = (bB[0] - bA[0]) / bl, uy = (bB[1] - bA[1]) / bl;
+          const mx = (bA[0] + bB[0]) / 2 - uy * 1.0, my = (bA[1] + bB[1]) / 2 + ux * 1.0; // 1 m inn på venstre flate
+          const convex = zAt(fR.plane, mx, my) > zAt(fL.plane, mx, my);
+          const grade = Math.abs(fL.plane.a * ux + fL.plane.b * uy);
+          const type = !convex ? 'kilrenne' : Math.atan(grade) * DEG < 5 ? 'møne' : 'grat';
+          const ang = angleBetween(normalOf(fL.plane.a, fL.plane.b), normalOf(fR.plane.a, fR.plane.b));
+          newLines.push({ type, length: L3, a: pts[0], b: pts[pts.length - 1], pts, facets: [fL.no, fR.no], angle: ang });
+        };
+        for (let j = 0; j < nSeg; j++) {
+          const A = P[j], B = P[(j + 1) % P.length];
+          const ln = ch.edgeLine ? ch.edgeLine[j] : null;
+          if (ch.kind === 'internal' && ln && ln.plane) { group.push([A, B]); continue; }
+          flushLine();
+          if (ch.kind === 'outline') {
+            if (fL) edgeFor(fL, A, B, false);
+            else edgeFor(fR, B, A, false);
+          } else {
+            // sprang: kanten hører til flaten som ligger høyest her
+            const mx = (A[0] + B[0]) / 2, my = (A[1] + B[1]) / 2;
+            if (zAt(fL.plane, mx, my) >= zAt(fR.plane, mx, my)) edgeFor(fL, A, B, true);
+            else edgeFor(fR, B, A, true);
+          }
+        }
+        flushLine();
+      }
+      edges.length = 0; edges.push(...newEdges);
+      lines.length = 0; lines.push(...newLines);
+      // lengder per flate fra de rette kantene
+      for (const f of facets) {
+        const fe = newEdges.filter((e) => e.facet === f.no);
+        const sl = Math.hypot(f.plane.a, f.plane.b);
+        const flat = f.pitch <= 6 || sl < 1e-6;
+        f.eaveLength = flat ? 0 : fe.filter((e) => e.type === 'takfot').reduce((t, e) => t + e.length, 0);
+        f.topLength = flat ? 0 : fe.filter((e) => e.type === 'topp').reduce((t, e) => t + e.length, 0);
+        f.gableLength = flat ? 0 : fe.filter((e) => e.type === 'gavl').reduce((t, e) => t + e.length, 0) * Math.sqrt(1 + sl * sl);
+      }
+    }
 
     // --- 12. deler: høyder, areal og standardvalg
     const facetsOfPart = new Map();
@@ -1271,6 +2063,7 @@
       warnings,
       grid: { w, h, x0, y0, res, z, own, roof, ground },
     };
+    Object.defineProperty(base, '_vec', { value: vec, enumerable: false });
     return Object.assign(base, summarize(base, parts.filter((p2) => p2.on).map((p2) => p2.no)));
   }
 

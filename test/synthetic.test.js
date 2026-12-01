@@ -176,6 +176,8 @@ const scenarios = [
   },
 ];
 
+module.exports = { makeScene, cases, scenarios, rect, rectRing, D };
+if (require.main === module) {
 let fails = 0;
 for (const sc0 of scenarios) {
   const sc = makeScene({ res: 0.25, rot: 17 * D, roofFn: sc0.roofFn, extras: sc0.extras || [], eave: sc0.eave, density: 4, noise: 0.03, seed: 11, size: 48 });
@@ -225,3 +227,4 @@ for (const tc of cases) {
 }
 console.log(fails ? `\n${fails} avvik` : '\nAlle tester bestått');
 process.exit(fails ? 1 : 0);
+}
