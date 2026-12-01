@@ -1168,8 +1168,9 @@
 
   function classify(mainIn, lines, all) {
     const tot = all.reduce((s, f) => s + f.area, 0);
-    // "Hovedflater" for typebestemmelse: >= 12 % av arealet
-    const main = all.filter((f) => f.area >= tot * 0.12);
+    // "Hovedflater" for typebestemmelse: minst 35 % av den største flaten (og minst 4 m²)
+    const maxA = all.reduce((m, f) => Math.max(m, f.area), 0);
+    const main = all.filter((f) => f.area >= Math.max(4, 0.35 * maxA));
     const n = main.length;
     if (!n) return 'Ukjent';
     const others = all.filter((f) => !main.includes(f));
@@ -1193,7 +1194,7 @@
     if (hips >= 2 && n === 4) return 'Valmtak' + extra;
     if (hips >= 1 && n === 3) return 'Halvvalmet / valmtak' + extra;
     if (n <= 4 && hips === 0) return 'Saltak med tilbygg' + extra;
-    return 'Sammensatt tak' + extra;
+    return (n >= 8 ? 'Stort sammensatt tak' : 'Sammensatt tak') + extra;
   }
 
   const RoofEngine = { analyzeRoof, contours, simplifyRing, polyArea, pointInPoly, inRings, compass, DIR_NAMES, PlaneAcc };
