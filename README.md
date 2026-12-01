@@ -87,6 +87,7 @@ window.TAK_CONFIG = {
 7. **Takkant:** Plasseres med subpiksel-presisjon der høyden faller til halvparten av takets lokale høyde over bakken (konturlinje, «marching squares»).
 8. **Areal per flate:** projisert areal ÷ cos(takvinkel). Retning korrigeres for meridiankonvergens (UTM → sann nord).
 9. **Kanter og linjer:** Takfot/gavl/toppkant fra flatens fallretning mot takkanten; møne/grat/kilrenne fra skjæringslinjen mellom naboflater.
+10. **Rette flater i kartet:** Flatene tegnes som polygoner med rette kanter. Grensen mellom to flater følger den eksakte skjæringslinjen mellom planene (møne, grat, kilrenne). Takkanten deles i strekk etter retning (flatens strøk/fall eller byggets hovedretning), og hvert strekk får én rett linje (minste kvadraters). Små hakk fra hull i laserdata, rekkverk eller trær rettes ut, og hjørnene legges der linjene krysser hverandre. Naboflater deler nøyaktig de samme kantene, så fargen fyller helt ut til linjene uten glipper. Takrenne-, gavl- og mønelengder måles på de samme rette kantene. Arealet beregnes fortsatt fra laserdata (cellene), og tegningen avviker typisk 1–3 % fra det.
 
 ### Nøyaktighet
 
