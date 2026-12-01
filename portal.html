@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="nb">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0E2A47">
+  <title>Tilbud – Tak-kalkulator</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230E2A47'/%3E%3Cpath d='M12 34 32 16l20 18' fill='none' stroke='%23FF6A13' stroke-width='6' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M12 46c5 0 5-4 10-4s5 4 10 4 5-4 10-4 5 4 10 4' fill='none' stroke='%2327B4D8' stroke-width='4' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="css/style.css?v=4">
+  <script src="js/config.js?v=4"></script>
+</head>
+<body class="portalpage">
+  <header class="bridge">
+    <a class="brand" href="./" aria-label="Til takmåling">
+      <svg class="mark" viewBox="0 0 64 64" aria-hidden="true"><path d="M10 34 32 14l22 20" fill="none" stroke="var(--signal)" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/><path d="M10 47c5.5 0 5.5-4 11-4s5.5 4 11 4 5.5-4 11-4 5.5 4 11 4" fill="none" stroke="var(--chart)" stroke-width="4" stroke-linecap="round"/></svg>
+      <span class="brandText"><b id="brandName">Tak-kalkulator</b><small id="brandTag"></small></span>
+    </a>
+    <nav class="tabs" aria-label="Hovedmeny">
+      <a href="./">Mål tak</a>
+      <a href="portal.html#/" data-route="list">Tilbud</a>
+      <a href="portal.html#/dokumenter" data-route="docs">Dokumenter</a>
+    </nav>
+  </header>
+
+  <main class="portal">
+    <!-- Oversikt -->
+    <section id="vList" hidden>
+      <div class="fleet" id="kpis"></div>
+      <div class="toolbar">
+        <div class="filters" id="filters" role="tablist" aria-label="Filtrer på status"></div>
+        <div class="tright">
+          <input id="search" type="search" placeholder="Søk kunde, adresse eller nr." aria-label="Søk i tilbud">
+          <a class="btn signal" href="./">Nytt tilbud: mål tak</a>
+        </div>
+      </div>
+      <div id="demoNote" class="demonote" hidden>
+        <span>Dette er demodata, så dere kan se hvordan portalen fungerer. Tilbud dere lager selv, lagres i denne nettleseren.</span>
+        <button class="btn ghost small" id="removeDemo" type="button">Fjern demodata</button>
+      </div>
+      <div class="sheet tablecard">
+        <div class="tablewrap">
+          <table class="offers">
+            <thead><tr><th>Nr.</th><th>Kunde</th><th>Eiendom</th><th class="num">Takareal</th><th class="num">Sum inkl. mva</th><th>Status</th><th class="num">Endret</th></tr></thead>
+            <tbody id="offerRows"></tbody>
+          </table>
+        </div>
+        <div id="emptyList" class="empty" hidden>Ingen tilbud her ennå. Mål et tak, og trykk «Lag tilbud».</div>
+      </div>
+    </section>
+
+    <!-- Rediger tilbud -->
+    <section id="vEdit" hidden>
+      <div class="editbar">
+        <a class="btn ghost small" href="#/">Alle tilbud</a>
+        <div class="etitle"><b id="eNr"></b><span id="eCustomer"></span></div>
+        <label class="statussel"><span>Status</span><select id="eStatus"></select></label>
+        <span class="saved" id="saved" aria-live="polite"></span>
+        <div class="eactions">
+          <button class="btn ghost small" id="mailBtn" type="button">Send på e-post</button>
+          <button class="btn ghost small" id="dupBtn" type="button">Dupliser</button>
+          <button class="btn ghost small" id="delBtn" type="button">Slett</button>
+          <button class="btn signal small" id="printPack" type="button">Skriv ut tilbudspakke</button>
+        </div>
+      </div>
+      <div class="editgrid">
+        <form class="sheet editor" id="editor" autocomplete="off" onsubmit="return false">
+          <fieldset>
+            <legend>Kunde</legend>
+            <div class="seg" role="radiogroup" aria-label="Kundetype">
+              <label><input type="radio" name="ktype" value="privat"><span>Privatperson</span></label>
+              <label><input type="radio" name="ktype" value="bedrift"><span>Bedrift / borettslag</span></label>
+            </div>
+            <label class="f">Navn<input name="k.navn"></label>
+            <label class="f orgnr">Org.nr.<input name="k.orgnr" inputmode="numeric"></label>
+            <label class="f">Adresse<input name="k.adresse"></label>
+            <div class="row2"><label class="f">Postnr.<input name="k.postnr" inputmode="numeric"></label><label class="f">Sted<input name="k.sted"></label></div>
+            <div class="row2"><label class="f">Telefon<input name="k.telefon" inputmode="tel"></label><label class="f">E-post<input name="k.epost" type="email"></label></div>
+          </fieldset>
+          <fieldset>
+            <legend>Eiendom og tak</legend>
+            <label class="f">Eiendommens adresse<input name="o.adresse"></label>
+            <div class="roofmini" id="roofMini"></div>
+          </fieldset>
+          <fieldset>
+            <legend>Pris</legend>
+            <div class="seg" role="radiogroup" aria-label="Pristype">
+              <label><input type="radio" name="pristype" value="fastpris"><span>Fastpris</span></label>
+              <label><input type="radio" name="pristype" value="prisoverslag"><span>Prisoverslag (maks +15 %)</span></label>
+            </div>
+            <table class="lines"><thead><tr><th>Beskrivelse</th><th class="num">Mengde</th><th>Enhet</th><th class="num">Pris eks. mva</th><th></th></tr></thead><tbody id="lineRows"></tbody></table>
+            <button class="btn ghost small" id="addLine" type="button">Legg til linje</button>
+            <div class="row3"><label class="f">Rabatt %<input name="rabattPct" type="number" min="0" max="100" step="1"></label><label class="f">Mva %<input name="mva" type="number" min="0" step="1"></label><label class="f">Gyldig til<input name="gyldigTil" type="date"></label></div>
+            <div class="sumline" id="sumLine"></div>
+          </fieldset>
+          <fieldset>
+            <legend>Arbeid og vilkår</legend>
+            <label class="f">Arbeidsbeskrivelse <small>én linje per punkt</small><textarea name="metode" rows="4"></textarea></label>
+            <label class="f">Forutsetninger <small>én linje per punkt</small><textarea name="forutsetninger" rows="4"></textarea></label>
+            <label class="f">Tidspunkt for utførelse<input name="utforelse"></label>
+            <label class="f">Merknader til kunden<textarea name="merknader" rows="2"></textarea></label>
+          </fieldset>
+          <fieldset>
+            <legend>Historikk</legend>
+            <ol class="log" id="log"></ol>
+          </fieldset>
+        </form>
+        <div class="previewwrap">
+          <div class="doctabs" id="docTabs" role="tablist" aria-label="Dokumenter"></div>
+          <div class="paper" id="preview"></div>
+          <div class="previewfoot"><button class="btn ghost small" id="printOne" type="button">Skriv ut dette dokumentet</button></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Dokumenter -->
+    <section id="vDocs" hidden>
+      <div class="docshead">
+        <h1>Dokumenter</h1>
+        <p>Malene fylles ut automatisk med firmaprofilen og kundedata når de skrives ut fra et tilbud. Her kan dere også skrive ut blanke skjemaer, for eksempel befaringsrapport til bruk på taket.</p>
+        <p class="legalnote">Vilkårene følger håndverkertjenesteloven og angrerettloven for oppdrag hos forbrukere. Overfor private kunder kan ansvar for skade dere forårsaker ved uaktsomhet ikke avtales bort; beskyttelsen ligger i befaringsrapporten med bilder, kundens opplysningsplikt og ansvarsforsikring. Få malene gjennomgått av advokat eller bransjeforening før dere tar dem i bruk.</p>
+      </div>
+      <div class="docgrid" id="docGrid"></div>
+      <div class="paper" id="docPreview" hidden></div>
+    </section>
+  </main>
+
+  <div id="printArea" aria-hidden="true"></div>
+  <div id="toast" class="toast" role="status" hidden></div>
+
+  <script src="js/docs.js?v=4"></script>
+  <script src="js/offers.js?v=4"></script>
+  <script src="js/portal.js?v=4"></script>
+</body>
+</html>

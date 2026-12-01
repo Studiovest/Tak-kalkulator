@@ -8,16 +8,21 @@
   <meta name="description" content="Skriv inn en adresse og få faktisk takareal, takvinkel, takrenner og pristilbud – målt fra Kartverkets laserdata.">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230E2A47'/%3E%3Cpath d='M12 34 32 16l20 18' fill='none' stroke='%23FF6A13' stroke-width='6' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M12 46c5 0 5-4 10-4s5 4 10 4 5-4 10-4 5 4 10 4' fill='none' stroke='%2327B4D8' stroke-width='4' stroke-linecap='round'/%3E%3C/svg%3E">
   <link rel="preload" href="fonts/barlow-condensed-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="vendor/leaflet.css">
-  <link rel="stylesheet" href="css/style.css">
-  <script src="js/config.js"></script>
+  <link rel="stylesheet" href="vendor/leaflet.css?v=4">
+  <link rel="stylesheet" href="css/style.css?v=4">
+  <script src="js/config.js?v=4"></script>
 </head>
 <body>
-  <header class="bridge">
+  <header class="bridge has-search">
     <a class="brand" href="./" aria-label="Til start">
       <svg class="mark" viewBox="0 0 64 64" aria-hidden="true"><path d="M10 34 32 14l22 20" fill="none" stroke="var(--signal)" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/><path d="M10 47c5.5 0 5.5-4 11-4s5.5 4 11 4 5.5-4 11-4 5.5 4 11 4" fill="none" stroke="var(--chart)" stroke-width="4" stroke-linecap="round"/></svg>
       <span class="brandText"><b id="brandName">Tak-kalkulator</b><small id="brandTag"></small></span>
     </a>
+    <nav class="tabs" aria-label="Hovedmeny">
+      <a href="./" class="on">Mål tak</a>
+      <a href="portal.html#/" class="tab-offers">Tilbud<span class="count" id="offerCount" hidden></span></a>
+      <a href="portal.html#/dokumenter">Dokumenter</a>
+    </nav>
     <div class="search" role="search">
       <svg class="sicon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="m20 20-3.5-3.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
       <input id="q" type="search" autocomplete="off" spellcheck="false" placeholder="Adresse, f.eks. Storgata 12, Bergen" aria-label="Adresse" aria-controls="suggest" aria-autocomplete="list">
@@ -149,6 +154,7 @@
           <div class="services" id="services"></div>
           <table class="price"><tbody id="rPrice"></tbody></table>
           <p class="muted small" id="priceNote"></p>
+          <button class="btn signal makeoffer" id="makeOffer" type="button">Lag tilbud med vilkår og skjemaer</button>
         </section>
 
         <section class="sheet">
@@ -158,7 +164,7 @@
         </section>
 
         <div class="actions">
-          <button class="btn signal" id="printBtn" type="button">Skriv ut tilbud</button>
+          <button class="btn ghost" id="printBtn" type="button">Skriv ut takrapport</button>
           <button class="btn ghost" id="shareBtn" type="button">Del lenke</button>
           <button class="btn ghost" id="copyBtn" type="button">Kopier tekst</button>
           <button class="btn ghost" id="csvBtn" type="button">Last ned CSV</button>
@@ -215,13 +221,14 @@
 
   <div id="toast" class="toast" role="status" hidden></div>
 
-  <script src="vendor/leaflet.js"></script>
-  <script src="js/utm.js"></script>
-  <script src="js/tiff.js"></script>
-  <script src="js/roof-engine.js"></script>
-  <script src="js/data.js"></script>
-  <script src="js/view3d.js"></script>
-  <script src="js/instruments.js"></script>
-  <script src="js/app.js"></script>
+  <script src="vendor/leaflet.js?v=4"></script>
+  <script src="js/utm.js?v=4"></script>
+  <script src="js/tiff.js?v=4"></script>
+  <script src="js/roof-engine.js?v=4"></script>
+  <script src="js/data.js?v=4"></script>
+  <script src="js/view3d.js?v=4"></script>
+  <script src="js/instruments.js?v=4"></script>
+  <script src="js/offers.js?v=4"></script>
+  <script src="js/app.js?v=4"></script>
 </body>
 </html>

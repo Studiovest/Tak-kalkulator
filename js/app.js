@@ -446,6 +446,22 @@
     requestAnimationFrame(() => view3d.setData(current.res, COLORS));
   }
 
+  // ---------------- tilbud ----------------
+  function updateOfferCount() {
+    try {
+      Offers.seedDemoIfEmpty();
+      const n = Offers.load().filter((o) => o.status === 'utkast' || o.status === 'sendt').length;
+      $('offerCount').textContent = n; $('offerCount').hidden = !n;
+    } catch (e) { /* */ }
+  }
+  updateOfferCount();
+  $('makeOffer').addEventListener('click', () => {
+    if (!current || !current.res) return;
+    const o = Offers.fromMeasurement(current.place, current.res, S, CFG, location.href);
+    Offers.upsert(o);
+    location.href = 'portal.html#/tilbud/' + o.id;
+  });
+
   // ---------------- eksport ----------------
   $('printBtn').addEventListener('click', () => window.print());
   $('shareBtn').addEventListener('click', async () => {
