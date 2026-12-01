@@ -512,11 +512,48 @@
         let line;
         const cd = r.c >= 0 ? cand[r.c] : null;
         if (cd && cd.plane) line = fitsLine(cd.plane, P) ? cd.plane : fixedLine(P, cd.ang, true);
+        else if (cd && L0 > 3 && angDiff180(tlsAngle(P), cd.ang) > 10 / DEG) line = robustFit(P, cand.map((c) => c.ang), L0);
         else if (cd) line = fixedLine(P, cd.ang, true);
         else line = robustFit(P, cand.map((c) => c.ang), L0);
         return { i0: idxAt(r.q0), i1: idxAt(r.q1), q0: r.q0, q1: r.q1, c: r.c, line, len: L0 };
       };
       let segs = out.map(fitRun);
+      // trapp: flere korte stykker etter hverandre som egentlig er én skrå, rett kant -> én linje
+      {
+        const ptsOfR = (sg) => { const P = []; for (let q = sg.q0; q <= sg.q1; q++) P.push(pts[idxAt(q)]); return P; };
+        const angs = cand.map((c) => c.ang);
+        const tryMerge = (k, j) => {
+          let P = [];
+          for (let t = k; t <= j; t++) P = P.concat(ptsOfR(segs[t]));
+          const L0 = segs.slice(k, j + 1).reduce((t, sg) => t + sg.len, 0);
+          const ln = robustFit(P, angs, L0);
+          if (!ln) return null;
+          if (ln.snapped || L0 < 4 || j - k < 3 || angs.some((a) => angDiff180(a, lineAngle(ln)) < 15 / DEG)) return null; // bare ekte skrå kanter
+          const cnt = new Map();
+          for (const sg of segs.slice(k, j + 1)) cnt.set(sg.c, (cnt.get(sg.c) || 0) + 1);
+          if (cnt.size < 2 || [...cnt.values()].filter((v) => v >= 2).length < 2) return null; // vekslende retninger
+          const r = P.map((p) => Math.abs(resid(ln, p))).sort((a, b) => a - b);
+          return r[Math.floor(0.9 * (r.length - 1))] <= 0.4 && r.reduce((t, v) => t + v, 0) / r.length <= 0.2 ? { ln, L0 } : null;
+        };
+        // en kul i en ellers rett kant (like, kolineære naboer på begge sider) er ikke en trapp
+        const bump = (k, j) => {
+          const A = segs[k - 1], B = segs[j + 1];
+          if (!A || !B || !A.line || !B.line || A.line.plane || B.line.plane) return false;
+          if (angDiff180(lineAngle(A.line), lineAngle(B.line)) > 8 / DEG) return false;
+          const p = pts[B.i0], r = resid(B.line, p);
+          return Math.abs(resid(A.line, [p[0] - r * B.line.nx, p[1] - r * B.line.ny])) <= 0.6;
+        };
+        const shortS = (sg) => sg.len <= 3 && !(sg.line && sg.line.plane);
+        for (let k = 0; k < segs.length; k++) {
+          if (!shortS(segs[k])) continue;
+          let best = null, bj = -1;
+          for (let j = k + 3; j < segs.length && shortS(segs[j]) && shortS(segs[k + 1]) && shortS(segs[k + 2]); j++) { const m = bump(k, j) ? null : tryMerge(k, j); if (m) { best = m; bj = j; } else if (j - k >= 6) break; }
+          if (best) {
+            const first = segs[k], last = segs[bj];
+            segs.splice(k, bj - k + 1, { i0: first.i0, i1: last.i1, q0: first.q0, q1: last.q1, c: -1, line: best.ln, len: best.L0 });
+          }
+        }
+      }
       // nesten parallelle naboer med lite sprang: slå sammen (unngår små trappetrinn i rette kanter)
       for (let guard = 0; guard < 4 * N; guard++) {
         let did = false;
@@ -556,7 +593,8 @@
           const A = g(k - 1), B = g(k + 1);
           const jA = A ? J(A, S) : [pts[0]], jB = B ? J(S, B) : [pts[N - 1]];
           const p1 = jA[jA.length - 1], p2 = jB[0];
-          if (Math.hypot(p2[0] - p1[0], p2[1] - p1[1]) > 2.5) continue;
+          const chordS = Math.hypot(p2[0] - p1[0], p2[1] - p1[1]);
+          if (chordS > 6) continue;
           let cost, apply;
           if (A && B) {
             const sA = g(k - 2) ? J(g(k - 2), A) : [pts[0]], eB = g(k + 2) ? J(B, g(k + 2)) : [pts[N - 1]];
@@ -589,7 +627,9 @@
             cost = Math.abs(shoelace([endP, jp, far]));
             apply = () => (A ? { rm: [k], extendA: [k - 1, S.q1] } : { rm: [k], extendB: [k + 1, S.q0] });
           }
-          if (cost <= 1.5 && (!best || cost < best.cost)) best = { cost, apply };
+          // små hakk (< 1,5 m², stykke < 2,5 m), eller smale spisser (gjennomsnittlig bredde < 0,7 m)
+          const okRm = (chordS <= 2.5 && cost <= 1.5) || cost <= 0.35 * chordS;
+          if (okRm && (!best || cost < best.cost)) best = { cost, apply };
         }
         if (!best) break;
         const op = best.apply();

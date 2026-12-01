@@ -264,8 +264,18 @@
         const [E, N] = UTM.toUTM(e.latlng.lat, e.latlng.lng);
         analyze({ E, N, lat: e.latlng.lat, lon: e.latlng.lng, kind: 'click' });
       });
+      poly._utm = b.rings;
       poly.addTo(nearbyLayer);
     }
+  }
+  // Kartomriss for bygg som allerede er målt (fargelagt/grått) skjules, så de ikke tegner streker oppå flatene.
+  function hideMeasuredFootprints(base) {
+    nearbyLayer.eachLayer((poly) => {
+      if (!poly._utm) return;
+      const c = ringCentroid(poly._utm[0]);
+      const covered = base.allFacets.some((f) => f.rings.reduce((t, r) => t + (RoofEngine.pointInPoly(c[0], c[1], r) ? 1 : 0), 0) % 2 === 1);
+      poly.setStyle(covered ? { opacity: 0, fillOpacity: 0 } : { opacity: 0.75, fillOpacity: 0.04 });
+    });
   }
 
   // ---------------- instrumentpanel ----------------
@@ -321,6 +331,7 @@
     for (const e of res.edges) L.polyline([ll(e.a), ll(e.b)], Object.assign({ opacity: 0.95, interactive: false, lineCap: 'round', smoothFactor: 0 }, edgeStyle[e.type] || edgeStyle.ukjent)).addTo(resultLayer);
     const lineStyle = { 'møne': { color: '#ff6a13', weight: 5 }, grat: { color: '#f2c200', weight: 4 }, kilrenne: { color: '#3b82f6', weight: 5 } };
     for (const l of res.lines) L.polyline((l.pts || [l.a, l.b]).map(ll), Object.assign({ opacity: 0.95, lineCap: 'round', lineJoin: 'round', smoothFactor: 0 }, lineStyle[l.type])).bindTooltip(`${cap(l.type)}: ${fmt(l.length, 1)} m`, { sticky: true }).addTo(resultLayer);
+    hideMeasuredFootprints(base);
     $('legend').hidden = false;
     $('legendProp').hidden = !current.property;
     if (fit) {
