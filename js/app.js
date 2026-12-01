@@ -138,7 +138,7 @@
   function setHint(t) { $('hint').textContent = t; $('hint').hidden = !t; }
 
   // ---------------- analyse ----------------
-  const STEPS = ['Finner stedet', 'Henter bygningsomriss', 'Henter laserdata fra Kartverket', 'Måler takflater'];
+  const STEPS = ['Finner stedet', 'Henter bygg og laserdata', 'Måler takflater'];
   function setStep(k, extra) {
     $('steps').innerHTML = STEPS.map((s, i) => `<li class="${i < k ? 'done' : i === k ? 'active' : ''}">${s}${i === k && extra ? ': ' + esc(extra) : ''}</li>`).join('');
   }
@@ -156,9 +156,12 @@
       }
       map.setView([place.lat, place.lon], Math.max(map.getZoom(), 19));
       setStep(1);
+      // Laserdata for et område rundt punktet hentes samtidig med bygningsomriss
+      const pre = [place.E - 40, place.N - 40, place.E + 40, place.N + 40];
+      const preP = Data.fetchElevation(pre).catch((e) => e);
       let buildings = [];
       try { buildings = await Data.osmBuildings(place.lat, place.lon, 80); }
-      catch (e) { setStep(1, 'utilgjengelig, måler fra laserdata alene'); }
+      catch (e) { setStep(1, 'bygningskart svarer ikke, måler fra laserdata alene'); }
       drawNearby(buildings);
 
       let building = opts.drawn || null;
@@ -177,9 +180,10 @@
       let bbox;
       if (building) { const b = ringsBBox(building.rings); bbox = [b[0] - 8, b[1] - 8, b[2] + 8, b[3] + 8]; }
       else bbox = [place.E - 30, place.N - 30, place.E + 30, place.N + 30];
+      let elev = await preP;
+      const inside = bbox[0] >= pre[0] && bbox[1] >= pre[1] && bbox[2] <= pre[2] && bbox[3] <= pre[3];
+      if (elev instanceof Error || !inside) elev = await Data.fetchElevation(bbox, (m) => setStep(1, m));
       setStep(2);
-      let elev = await Data.fetchElevation(bbox, (m) => setStep(2, m));
-      setStep(3);
       await tick();
       const others = buildings.filter((b) => b !== building && bboxOverlap(ringsBBox(b.rings), bbox)).map((b) => b.rings);
       const conv = UTM.convergence(place.lat, place.lon);
@@ -190,10 +194,10 @@
         if (alt.ok) { res = alt; footprintSource = 'Laserdata rundt punktet (kartomrisset passet ikke)'; building = null; }
       }
       if (res.ok && res.touchesBorder) {
-        setStep(2, 'utvider området');
+        setStep(1, 'bygget er stort, utvider området');
         const b2 = [bbox[0] - 30, bbox[1] - 30, bbox[2] + 30, bbox[3] + 30];
-        elev = await Data.fetchElevation(b2, (m) => setStep(2, m));
-        setStep(3); await tick();
+        elev = await Data.fetchElevation(b2, (m) => setStep(1, m));
+        setStep(2); await tick();
         const r2 = run(elev, building);
         if (r2.ok) res = r2;
       }
@@ -545,6 +549,7 @@
   function toast(t) { const el = $('toast'); el.textContent = t; el.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => (el.hidden = true), 2200); }
 
   // ---------------- oppstart ----------------
+  window.TakApp = { map, get current() { return current; }, setBase: (name) => { const l = { Flyfoto: imagery, Kart: topo, 'Kart, grå': gray }[name]; if (!l) return; [imagery, topo, gray].forEach((x) => map.removeLayer(x)); l.addTo(map); } };
   renderHistory();
   (function boot() {
     const params = new URLSearchParams(location.search);

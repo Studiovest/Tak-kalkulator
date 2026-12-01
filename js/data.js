@@ -58,7 +58,18 @@
       r = await fetchT(`${ADDR}/sok?${params}`, { signal }, 15000);
       if (r.ok) j = await r.json();
     }
-    return (j.adresser || []).filter((a) => a.representasjonspunkt).map(mapAddr);
+    const list = (j.adresser || []).filter((a) => a.representasjonspunkt).map(mapAddr);
+    const parts = q.toLowerCase().split(',').map((t) => t.trim()).filter(Boolean);
+    const street = parts[0] || '';
+    const place = parts.slice(1).join(' ');
+    const score = (a) => {
+      let s = 0;
+      if (a.label.toLowerCase() === street) s -= 10;
+      else if (a.label.toLowerCase().startsWith(street)) s -= 2;
+      if (place && (a.sub.toLowerCase().includes(place) || place.split(/\s+/).some((t) => t.length > 2 && a.sub.toLowerCase().includes(t)))) s -= 5;
+      return s;
+    };
+    return list.map((a, i) => [a, score(a), i]).sort((p, r) => p[1] - r[1] || p[2] - r[2]).map((x) => x[0]);
   }
 
   async function reverseAddress(lat, lon) {
@@ -96,36 +107,37 @@
   }
 
   async function osmBuildings(lat, lon, radius = 70) {
-    const q = `[out:json][timeout:20];(way["building"](around:${radius},${lat},${lon});relation["building"]["type"="multipolygon"](around:${radius},${lat},${lon});way["building:part"](around:${Math.min(radius, 40)},${lat},${lon}););out geom;`;
-    let lastErr;
-    for (const ep of OVERPASS) {
-      try {
-        const r = await fetchT(ep, { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded' } }, 25000);
-        if (!r.ok) { lastErr = new Error('Overpass ' + r.status); continue; }
-        const j = await r.json();
-        const out = [];
-        for (const el of j.elements || []) {
-          if (el.tags && el.tags['building:part'] && !el.tags.building) continue; // deler brukes ikke som omriss
-          let ringsLL = [];
-          if (el.type === 'way' && el.geometry) {
-            ringsLL = [el.geometry.map((p) => [p.lat, p.lon])];
-          } else if (el.type === 'relation' && el.members) {
-            const outer = el.members.filter((m) => m.role === 'outer' && m.geometry).map((m) => m.geometry.map((p) => [p.lat, p.lon]));
-            const inner = el.members.filter((m) => m.role === 'inner' && m.geometry).map((m) => m.geometry.map((p) => [p.lat, p.lon]));
-            const o = joinWays(outer);
-            if (!o.length) continue;
-            ringsLL = [o[0]].concat(joinWays(inner));
-          }
-          if (!ringsLL.length || ringsLL[0].length < 4) continue;
-          const rings = ringsLL.map((ring) => ring.map(([la, lo]) => UTM.toUTM(la, lo)));
-          out.push({ id: el.type + '/' + el.id, tags: el.tags || {}, ringsLL, rings });
-        }
-        return out;
-      } catch (e) {
-        lastErr = e;
+    const q = `[out:json][timeout:15];(way["building"](around:${radius},${lat},${lon});relation["building"]["type"="multipolygon"](around:${radius},${lat},${lon}););out geom;`;
+    // Alle speil spørres samtidig; første gyldige svar vinner, resten avbrytes.
+    const ctl = new AbortController();
+    const attempt = async (ep) => {
+      const r = await fetchT(ep, { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, signal: ctl.signal }, 15000);
+      if (!r.ok) throw new Error('Overpass ' + r.status);
+      const j = await r.json();
+      if (!j || !Array.isArray(j.elements)) throw new Error('Ugyldig svar');
+      return j;
+    };
+    let j;
+    try { j = await Promise.any(OVERPASS.map(attempt)); }
+    catch (e) { throw new Error('Kartdata for bygninger svarte ikke'); }
+    finally { ctl.abort(); }
+    const out = [];
+    for (const el of j.elements || []) {
+      let ringsLL = [];
+      if (el.type === 'way' && el.geometry) {
+        ringsLL = [el.geometry.map((p) => [p.lat, p.lon])];
+      } else if (el.type === 'relation' && el.members) {
+        const outer = el.members.filter((m) => m.role === 'outer' && m.geometry).map((m) => m.geometry.map((p) => [p.lat, p.lon]));
+        const inner = el.members.filter((m) => m.role === 'inner' && m.geometry).map((m) => m.geometry.map((p) => [p.lat, p.lon]));
+        const o = joinWays(outer);
+        if (!o.length) continue;
+        ringsLL = [o[0]].concat(joinWays(inner));
       }
+      if (!ringsLL.length || ringsLL[0].length < 4) continue;
+      const rings = ringsLL.map((ring) => ring.map(([la, lo]) => UTM.toUTM(la, lo)));
+      out.push({ id: el.type + '/' + el.id, tags: el.tags || {}, ringsLL, rings });
     }
-    throw lastErr || new Error('Fant ikke bygningsdata');
+    return out;
   }
 
   // ---- Laserdata (WCS) ----
