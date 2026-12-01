@@ -1759,7 +1759,7 @@
     let vecOkArea = 0, vecAllArea = 0;
     facets.forEach((f, k) => {
       const v = vec ? vec.facets[k] : null;
-      const good = v && v.ok && v.rings.length && Math.abs(v.area - v.cellArea) <= Math.max(1.0, 0.15 * v.cellArea);
+      const good = v && v.ok && v.rings.length && Math.abs(v.area - v.cellArea) <= Math.max(2.5, 0.25 * v.cellArea);
       vecAllArea += f.projArea;
       if (good) { f.rings = v.rings; f.polyArea = v.area; f.straight = true; vecOkArea += f.projArea; return; }
       const c = contours(w, h, x0, y0, res, (i) => own[i] === f.id, () => 0.5);
