@@ -232,6 +232,28 @@ scenarios.push(
   { name: 'Tomannsbolig uten eiendomsdata, naboadresse på taket', roofFn: gable(20, 9, 0.5, 30 * D), eave: 3.0, propRect: null, seedUV: [-5, 0], units: [[5, 0, false]], truth: HALF, expectParts: ['main', 'neighbor'] },
 );
 
+// Trær inntil taket: trekrone over takfoten, og busk/tre med «plan» flekk inntil takkanten
+const treeCrown = (cu, cv, rad, top) => (u, v) => {
+  const d = Math.hypot(u - cu, v - cv);
+  if (d >= rad) return null;
+  const hsh = Math.sin(u * 12.9898 + v * 78.233) * 43758.5453;
+  return top - d * 0.9 + 0.8 * (hsh - Math.floor(hsh) - 0.5) + 0.4 * Math.sin(u * 7) * Math.cos(v * 5);
+};
+// busk/tre inntil gavlen: avrundet krone som skrår jevnt ned mot kantene, ru overflate, ujevnt omriss
+const bush = (u, v) => {
+  const du = u - 8.6, dv = v + 0.3;
+  const ang = Math.atan2(dv, du);
+  const rad = 2.3 + 0.35 * Math.sin(3 * ang + 1) + 0.2 * Math.cos(5 * ang);
+  const d = Math.hypot(du, dv);
+  if (d >= rad) return null;
+  const hsh = Math.sin(u * 12.9898 + v * 78.233) * 43758.5453;
+  return 3.4 - 1.6 * (d / rad) * (d / rad) + 0.18 * (hsh - Math.floor(hsh) - 0.5) + 0.1 * Math.sin(u * 9) * Math.cos(v * 7);
+};
+scenarios.push(
+  { name: 'Saltak, trekrone over takfoten (3 m av takrennen dekket)', roofFn: gable(12, 9, 0.5, 30 * D), extras: [treeCrown(1, -6.5, 3.2, 8.5)], eave: 3.0, propRect: [-15, -14, 15, 14], truth: GABLE_TRUTH, expectParts: ['main'], straightEave: true },
+  { name: 'Saltak, busk inntil gavlen (skal ikke telle som tak)', roofFn: gable(12, 9, 0.5, 30 * D), extras: [bush], eave: 3.0, propRect: [-15, -14, 15, 14], truth: GABLE_TRUTH, expectParts: ['main'] },
+);
+
 module.exports = { makeScene, cases, scenarios, rect, rectRing, D };
 if (require.main === module) {
 let fails = 0;

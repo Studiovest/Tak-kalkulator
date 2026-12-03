@@ -187,6 +187,7 @@
 
   function vectorizeFacets(o) {
     const { w, h, x0, y0, res, planes, partOf, frac } = o;
+    const occ = o.occ || (() => false); // utenfor-cellen er høyere enn takkanten (tre/annet over kanten)
     const lab = o.lab;
     const F = planes.length;
     const W1 = w + 1;
@@ -210,6 +211,7 @@
     const inGrid = (r, c) => r >= 0 && r < h && c >= 0 && c < w;
     function sample(e, r, c, d) {
       let px = (X(c) + X(c + DC[d])) / 2, py = (Y(r) + Y(r + DR[d])) / 2;
+      let hid = 0;
       const la = Lb(e.lr, e.lc), lq = Lb(e.qr, e.qc);
       if ((la < 0) !== (lq < 0)) {
         // takkant: subpiksel posisjon (samme terskel som arealberegningen)
@@ -219,9 +221,10 @@
           const t = frac(ir * w + ic, orr * w + oc);
           const ix = x0 + (ic + 0.5) * res, iy = y0 - (ir + 0.5) * res;
           px = ix + (oc - ic) * res * t; py = iy - (orr - ir) * res * t;
+          if (occ(ir * w + ic, orr * w + oc)) hid = 1;
         }
       }
-      return [px, py];
+      return [px, py, hid];
     }
     // --- 1. kjeder mellom knutepunkter
     const chains = [];
@@ -416,11 +419,39 @@
       };
       const Wt = Math.max(0.9, 3 * res), lim = 25 / DEG;
       const cls = new Int32Array(N);
+      const hidden = (k) => pts[k][2] === 1;
+      let nHid = 0;
+      for (let k = 0; k < N; k++) if (hidden(k)) nHid++;
+      const useHid = nHid > 0 && nHid < 0.85 * N;
       for (let k = 0; k < N; k++) {
-        const phi = tlsAngle(win(k, Wt).map((j) => pts[j]));
+        let wi = win(k, Wt);
+        if (useHid) { const cl0 = wi.filter((j) => !hidden(j)); if (cl0.length >= 3) wi = cl0; }
+        const phi = tlsAngle(wi.map((j) => pts[j]));
         let best = -1, bd = lim;
         cand.forEach((cd, ci) => { const dd = angDiff180(phi, cd.ang); if (dd < bd) { bd = dd; best = ci; } });
         cls[k] = best;
+      }
+      // Strekk der et tre (eller annet høyere) dekker takkanten: takkanten fortsetter rett gjennom.
+      // Klassen hentes fra de synlige strekkene på hver side (samme klasse: gjennomgående; ulik: hjørne midt i).
+      if (useHid) {
+        const isH = (k) => hidden(k);
+        const visited = new Uint8Array(N);
+        for (let k = 0; k < N; k++) {
+          if (!isH(k) || visited[k]) continue;
+          let a = k, b = k;
+          if (closed) { while (isH((a - 1 + N) % N) && ((a - 1 + N) % N) !== k) a = (a - 1 + N) % N; }
+          else while (a > 0 && isH(a - 1)) a--;
+          const run = [];
+          for (let j = a, g = 0; g < N; g++) { if (!isH(j)) break; run.push(j); visited[j] = 1; b = j; j = closed ? (j + 1) % N : j + 1; if (!closed && j >= N) break; }
+          const prev = closed ? (a - 1 + N) % N : a - 1, next = closed ? (b + 1) % N : b + 1;
+          const L = prev >= 0 && prev < N && !isH(prev) ? cls[prev] : null;
+          const R = next >= 0 && next < N && !isH(next) ? cls[next] : null;
+          run.forEach((j, t) => {
+            if (L !== null && R !== null) cls[j] = L === R ? L : (t < run.length / 2 ? L : R);
+            else if (L !== null) cls[j] = L;
+            else if (R !== null) cls[j] = R;
+          });
+        }
       }
       const cl = new Int32Array(N);
       for (let k = 0; k < N; k++) {
@@ -509,10 +540,14 @@
         let P = [];
         for (let q = r.q0 + trim; q <= r.q1 - trim; q++) P.push(pts[idxAt(q)]);
         if (P.length < 3) { P = []; for (let q = r.q0; q <= r.q1; q++) P.push(pts[idxAt(q)]); }
+        // bare synlige kantpunkter (ikke der et tre dekker kanten), når det er nok av dem
+        const vis = P.filter((p) => p[2] !== 1);
+        if (vis.length < P.length && vis.length >= Math.max(4, 0.3 * P.length)) P = vis;
         let line;
         const cd = r.c >= 0 ? cand[r.c] : null;
         if (cd && cd.plane) line = fitsLine(cd.plane, P) ? cd.plane : fixedLine(P, cd.ang, true);
-        else if (cd && L0 > 3 && angDiff180(tlsAngle(P), cd.ang) > 10 / DEG) line = robustFit(P, cand.map((c) => c.ang), L0);
+        // takfot/toppkant er vannrett: følger alltid flatens strøk. Andre retninger kan avvike.
+        else if (cd && !cd.strike && L0 > 3 && angDiff180(tlsAngle(P), cd.ang) > 10 / DEG) line = robustFit(P, cand.map((c) => c.ang), L0);
         else if (cd) line = fixedLine(P, cd.ang, true);
         else line = robustFit(P, cand.map((c) => c.ang), L0);
         return { i0: idxAt(r.q0), i1: idxAt(r.q1), q0: r.q0, q1: r.q1, c: r.c, line, len: L0 };
@@ -659,9 +694,16 @@
       const internal = A >= 0 && B >= 0 && partOf[A] === partOf[B] ? planeLine(A, B) : null;
       ch.kind = A < 0 || B < 0 ? 'outline' : internal ? 'internal' : (partOf[A] === partOf[B] ? 'same' : 'step');
       const cand = [];
-      const addC = (ang, plane) => { if (!cand.some((c) => angDiff180(c.ang, ang) < 3 / DEG && !c.plane === !plane)) cand.push({ ang, plane: plane || null }); };
+      const addC = (ang, plane, strike) => {
+        const ex = cand.find((c) => angDiff180(c.ang, ang) < 3 / DEG && !c.plane === !plane);
+        if (ex) { if (strike) ex.strike = true; return; }
+        cand.push({ ang, plane: plane || null, strike: !!strike });
+      };
       if (internal) addC(lineAngle(internal), internal);
-      for (const f of [A, B]) if (f >= 0) { for (const a of facetDirs[f]) addC(a); if (partDir.has(partOf[f])) for (const a of partDir.get(partOf[f])) addC(a); }
+      for (const f of [A, B]) if (f >= 0) {
+        if (facetDirs[f].length) { addC(facetDirs[f][0], null, ch.left < 0 || ch.right < 0); addC(facetDirs[f][1]); }
+        if (partDir.has(partOf[f])) for (const a of partDir.get(partOf[f])) addC(a);
+      }
       const pts = ch.loop ? ch.pts : [cornerXY(ch.a)].concat(ch.pts, [cornerXY(ch.b)]);
       const N = pts.length;
       ch.ptsAll = pts;
@@ -772,7 +814,9 @@
     // avvik mellom råkanten og den rette linjen (største avstand, ser bort fra 3 % verste punkter)
     function deviation(ch) {
       const P = ch.poly, m = ch.loop ? P.length : P.length - 1;
-      const d = ch.pts.map((q) => { let best = Infinity; for (let j = 0; j < m; j++) { const A = P[j], B = P[(j + 1) % P.length]; best = Math.min(best, distToSeg(q[0], q[1], A[0], A[1], B[0], B[1])); } return best; });
+      const vis = ch.pts.filter((q) => q[2] !== 1);
+      const Q = vis.length >= Math.max(6, 0.3 * ch.pts.length) ? vis : ch.pts;
+      const d = Q.map((q) => { let best = Infinity; for (let j = 0; j < m; j++) { const A = P[j], B = P[(j + 1) % P.length]; best = Math.min(best, distToSeg(q[0], q[1], A[0], A[1], B[0], B[1])); } return best; });
       d.sort((x, y) => x - y);
       return d[Math.floor(0.97 * (d.length - 1))];
     }
@@ -1975,7 +2019,12 @@
       for (let i = 0; i < N; i++) if (roof[i] && fIdx.has(own[i])) lab[i] = fIdx.get(own[i]);
       try {
         cleanLabels(lab, w, h, res);
-        vec = vectorizeFacets({ w, h, x0, y0, res, lab, planes: facets.map((f) => f.plane), partOf: facets.map((f) => f.part), frac: edgeFrac });
+        // takkant dekket av noe høyere (trekrone over kanten, annet bygg): kantpunktet er ikke synlig
+        const occ = (iIn, iOut) => {
+          const Tl = isFinite(hp[iIn]) ? Math.max(1.0, 0.5 * hp[iIn]) : T;
+          return isFinite(hgt[iOut]) && hgt[iOut] >= Tl && z[iOut] >= z[iIn] - 0.3;
+        };
+        vec = vectorizeFacets({ w, h, x0, y0, res, lab, planes: facets.map((f) => f.plane), partOf: facets.map((f) => f.part), frac: edgeFrac, occ });
         if (vec) {
           const cnt = new Float64Array(facets.length);
           for (let i = 0; i < N; i++) if (lab[i] >= 0) cnt[lab[i]]++;
@@ -1983,17 +2032,112 @@
         }
       } catch (err) { vec = null; }
     }
+    // Tak under trekroner: celler innenfor flatens rette omriss som er dekket av noe som ligger over takplanet
+    // (tre over takkanten). Den rette takkanten går gjennom dem; arealet legges til som anslag.
+    const occCount = (f, rings) => {
+      let mnx = Infinity, mny = Infinity, mxx = -Infinity, mxy = -Infinity;
+      for (const rg of rings) for (const p of rg) { mnx = Math.min(mnx, p[0]); mny = Math.min(mny, p[1]); mxx = Math.max(mxx, p[0]); mxy = Math.max(mxy, p[1]); }
+      const c0 = Math.max(0, Math.floor((mnx - x0) / res)), c1 = Math.min(w - 1, Math.ceil((mxx - x0) / res));
+      const r0 = Math.max(0, Math.floor((y0 - mxy) / res)), r1 = Math.min(h - 1, Math.ceil((y0 - mny) / res));
+      let n = 0;
+      for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
+        const i = r * w + c;
+        if (roof[i]) continue;
+        const x = cx(i), y = cy(i);
+        let ins = 0;
+        for (const rg of rings) if (pointInPoly(x, y, rg)) ins++;
+        if (!(ins % 2)) continue;
+        const zp = f.plane.a * (x - ox) + f.plane.b * (y - oy) + f.plane.c;
+        const Tl = Math.max(1.0, 0.5 * (zp - ground[i]));
+        if (isFinite(hgt[i]) && hgt[i] >= Tl && z[i] >= zp - 0.3) n++;
+      }
+      return n;
+    };
     let vecOkArea = 0, vecAllArea = 0;
     facets.forEach((f, k) => {
       const v = vec ? vec.facets[k] : null;
-      const good = v && v.ok && v.rings.length && Math.abs(v.area - v.cellArea) <= Math.max(2.5, 0.25 * v.cellArea);
+      const nOcc = v && v.ok && v.rings.length ? occCount(f, v.rings) : 0;
+      const occA = nOcc * res * res;
+      const good = v && v.ok && v.rings.length && Math.abs(v.area - v.cellArea - occA) <= Math.max(2.5, 0.25 * v.cellArea);
       vecAllArea += f.projArea;
-      if (good) { f.rings = v.rings; f.polyArea = v.area; f.straight = true; vecOkArea += f.projArea; return; }
+      if (good) {
+        f.rings = v.rings; f.polyArea = v.area; f.straight = true; vecOkArea += f.projArea;
+        if (occA >= 0.75) {
+          const cosT = 1 / Math.sqrt(1 + f.plane.a * f.plane.a + f.plane.b * f.plane.b);
+          f.treeProj = occA; f.treeArea = occA / cosT; f.treeSig = (0.3 * occA) / cosT;
+          f.projArea += occA; f.area += f.treeArea;
+        }
+        return;
+      }
       const c = contours(w, h, x0, y0, res, (i) => own[i] === f.id, () => 0.5);
       f.rings = c.loops.map((l) => simplifyRing(l, Math.max(0.12, res * 0.6))).filter((l) => l.length >= 3);
       f.straight = false;
     });
     const vecGood = vec && vecAllArea > 0 && vecOkArea / vecAllArea >= 0.9;
+
+    // --- 9b. Tre eller tak? Mindre flater som oppfører seg som vegetasjon tas ut av taket (egen del, ikke krysset av).
+    //  Tak har rette kanter rettet inn etter bygget, skarpt fall ved takkanten og jevn flate. Tre/busk har ru flate,
+    //  ujevnt omriss, kanter som skrår gradvis ned og tilfeldig retning.
+    const vegParts = new Set();
+    {
+      const mainF = facets.filter((f) => f.part === mainPid);
+      const largestMain = mainF.reduce((m, f) => (!m || f.area > m.area ? f : m), null);
+      let ax = 0, ay = 0;
+      for (const f of mainF) {
+        const sl = Math.hypot(f.plane.a, f.plane.b);
+        if (Math.atan(sl) * DEG <= 8) continue;
+        const st = Math.atan2(f.plane.a, -f.plane.b);
+        ax += f.area * Math.cos(4 * st); ay += f.area * Math.sin(4 * st);
+      }
+      const axis = ax || ay ? Math.atan2(ay, ax) / 4 : null;
+      const fIdx = new Map(facets.map((f, k) => [f, k]));
+      const snapLen = new Float64Array(facets.length), allLen = new Float64Array(facets.length);
+      if (vec) for (const ch of vec.chains) {
+        if (!ch.poly || !ch.edgeLine) continue;
+        const m = ch.loop ? ch.poly.length : ch.poly.length - 1;
+        for (let j = 0; j < m; j++) {
+          const A = ch.poly[j], B = ch.poly[(j + 1) % ch.poly.length];
+          const L0 = Math.hypot(B[0] - A[0], B[1] - A[1]);
+          const ln = ch.edgeLine[j];
+          const good = ln && (ln.snapped || ln.plane);
+          for (const k of [ch.left, ch.right]) if (k >= 0) { allLen[k] += L0; if (good) snapLen[k] += L0; }
+        }
+      }
+      const step = Math.max(1, Math.round(0.5 / res));
+      for (const f of facets) {
+        if (f === largestMain || f.area >= 30 || splitOf.has(f.part) || neighborParts.has(f.part)) continue;
+        const ref = mainF.filter((g) => g !== f && g.area >= 15);
+        const refRms = ref.length ? ref.reduce((t, g) => t + g.rms * g.area, 0) / ref.reduce((t, g) => t + g.area, 0) : (largestMain ? largestMain.rms : f.rms);
+        const rmsRatio = f.rms / Math.max(0.01, refRms);
+        const pl = f.planarCells / Math.max(1, f.nCells);
+        const k = fIdx.get(f);
+        const snapShare = allLen[k] > 0 ? snapLen[k] / allLen[k] : 1;
+        const drops = [];
+        for (let i = 0; i < N; i++) {
+          if (own[i] !== f.id || !roof[i] || !(hgt[i] > 0.5)) continue;
+          const r0 = Math.floor(i / w), c0 = i % w;
+          for (const [dr, dc] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) {
+            const r1 = r0 + dr, c1 = c0 + dc, r2 = r0 + dr * step, c2 = c0 + dc * step;
+            if (r2 < 0 || r2 >= h || c2 < 0 || c2 >= w) continue;
+            const k1 = r1 * w + c1, k2 = r2 * w + c2;
+            if (roof[k1]) continue;
+            const Tl = isFinite(hp[i]) ? Math.max(1.0, 0.5 * hp[i]) : T;
+            if (hgt[k1] >= Tl) continue; // dekket av noe høyere
+            drops.push((hgt[i] - hgt[k2]) / hgt[i]);
+          }
+        }
+        const sharp = drops.length >= 8 ? percentile(drops, 0.5) : 1;
+        let align = 0;
+        const sl = Math.hypot(f.plane.a, f.plane.b);
+        if (axis !== null && Math.atan(sl) * DEG > 8) { const d = Math.abs(Math.atan2(f.plane.a, -f.plane.b) - axis) % (PI / 2); align = Math.min(d, PI / 2 - d) * DEG; }
+        const score = (rmsRatio >= 2 && f.rms >= 0.05 ? 1 : 0) + (pl < 0.85 ? 1 : 0) + (snapShare < 0.5 ? 1 : 0) + (sharp < 0.55 ? 1 : 0) + (align > 15 ? 1 : 0);
+        f.veg = { rmsRatio, pl, snapShare, sharp, align, score };
+        if (score >= 3 || (rmsRatio >= 3 && f.rms >= 0.06 && score >= 2)) {
+          const vp = nextPid++;
+          f.part = vp; partOfRegion[f.id] = vp; vegParts.add(vp);
+        }
+      }
+    }
 
     // --- 10. takkanter
     const cellAt = (x, y) => {
@@ -2305,7 +2449,7 @@
       ? (p2.flat && p2.medHeight < mainEave + 0.3) || (p2.pitch <= 12 && p2.medHeight < mainEave - 1.0)
       : p2.pitch <= 12 && p2.medHeight < Math.max(1.5, mainEave - 0.8);
     const rawById = new Map(partsRaw.map((p2) => [p2.pid, p2]));
-    const isNeighbor = (pid) => splitOf.has(pid) || neighborParts.has(pid);
+    const isNeighbor = (pid) => splitOf.has(pid) || neighborParts.has(pid) || vegParts.has(pid);
     const attachedSet = new Set([mainPid]);
     const qq = [mainPid];
     while (qq.length) {
@@ -2319,7 +2463,8 @@
     const parts = partsRaw.map((p2) => {
       let kind, label, on;
       const sp = splitOf.get(p2.pid);
-      if (sp || neighborParts.has(p2.pid)) {
+      if (vegParts.has(p2.pid)) { kind = 'vegetation'; label = 'Trolig tre eller busk (ikke tak)'; on = false; }
+      else if (sp || neighborParts.has(p2.pid)) {
         kind = 'neighbor';
         const who = sp && sp.units && sp.units.length ? ` (${sp.units.join(', ')})` : '';
         if (sp && sp.source === 'samme-eiendom') { label = 'Andre bolig på samme tak og eiendom' + who; on = true; }
@@ -2422,6 +2567,8 @@
     const perimeter = edges.filter((e) => e.type !== 'skille').reduce((t, e) => t + e.length, 0);
     const hiddenArea = sum(facets, 'hiddenArea');
     const sigHidden = sum(facets, 'hiddenSig');
+    const treeArea = sum(facets, 'treeArea');
+    const sigTree = sum(facets, 'treeSig');
     let sigPitchTerm = 0;
     for (const f of facets) sigPitchTerm += Math.pow(f.area * Math.tan(f.pitch / DEG) * (f.sigPitch / DEG), 2);
     const sigEdge = perimeter * (base.edgeSigma || 0.05);
@@ -2429,7 +2576,7 @@
     const ref = parts.find((p2) => p2.isMain) || parts[0] || base.parts[0];
     return {
       selectedParts: parts.map((p2) => p2.no),
-      totalArea, projArea, sigArea: Math.sqrt(sigEdge * sigEdge + sigPitchTerm + sigHidden * sigHidden), hiddenArea,
+      totalArea, projArea, sigArea: Math.sqrt(sigEdge * sigEdge + sigPitchTerm + sigHidden * sigHidden + sigTree * sigTree), hiddenArea, treeArea,
       mainPitch, maxPitch, roofType: facets.length ? classify(mainFacets, lines, facets) : 'Ingen deler valgt',
       facets, mainCount: mainFacets.length, byDir, edges, lines, perimeter,
       eaveLength: sum(facets, 'eaveLength'), gableLength: sum(facets, 'gableLength'), topLength: sum(facets, 'topLength'),
