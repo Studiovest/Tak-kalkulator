@@ -1055,11 +1055,11 @@
     if (property) {
       // Bygg som krysser eiendomsgrensen (tomannsbolig, rekkehus) analyseres i sin helhet og deles senere ved den
       // mest sannsynlige skillelinjen: forhøyede celler som henger sammen med forhøyede celler på eiendommen tas med,
-      // inntil 30 m utenfor grensen.
+      // inntil 20 m utenfor grensen.
       const depth = new Int16Array(N).fill(-1);
       const q = [];
       for (let i = 0; i < N; i++) if (inProp[i] && hgt[i] > P.minHeight) { depth[i] = 0; q.push(i); }
-      const maxD = Math.round(30 / res);
+      const maxD = Math.round(20 / res);
       for (let qi = 0; qi < q.length; qi++) {
         const i = q[qi];
         const r0 = Math.floor(i / w), c0 = i % w;
@@ -1500,7 +1500,8 @@
       const attached = (touchesPart.get(P2.pid) || new Set()).has(mainPid);
       let keep = P2.pid === mainPid;
       if (!keep) {
-        const insideOk = !property || P2.inProp / P2.cells >= 0.5;
+        // på eiendommen: mest innenfor, eller en vesentlig del innenfor (deles senere ved grensen)
+        const insideOk = !property || P2.inProp / P2.cells >= 0.5 || P2.inProp * res * res >= (attached ? 8 : 15);
         const nearOk = property || footprint ? true : Math.hypot(P2.sx / P2.cells - mainCx, P2.sy / P2.cells - mainCy) <= 25;
         const planarOk = attached || P2.rmsW / P2.cells <= Math.max(0.08, 2.5 * sigma);
         keep = insideOk && nearOk && planarOk && area >= (attached ? 2 : 8);
@@ -1695,6 +1696,13 @@
     }
     // Flytter cellene i delen der keep(i) er usann til en ny del (samme takplan, egne flater).
     function splitPart(pid, cells, keep, meta) {
+      if (meta.drop) {
+        // frittstående bygg over grensen: bare vår del måles
+        let moved = 0;
+        for (const i of cells) if (!keep(i)) { roof[i] = 0; own[i] = -1; moved++; }
+        if (moved) clippedParts.add(pid);
+        return moved;
+      }
       const newPid = nextPid++;
       const cloneOf = new Map();
       let moved = 0;
@@ -1771,10 +1779,12 @@
         for (const i of cells) if (inProp[i]) nIn++;
         const nOut = cells.length - nIn;
         if (!(nOut * res * res > 3 && nOut / cells.length > 0.08)) continue;
+        const attachedPart = pid === mainPid || (touchesPart.get(pid) || new Set()).has(mainPid);
+        const drop = !attachedPart;
         const fs = facetSplit(cells, (i) => inProp[i]);
-        if (!fs.straddle) {
-          if (fs.keepN === fs.n || fs.keepN === 0) continue; // bare takutstikk over grensen: hele bygget er vårt
-          splitPart(pid, cells, (i) => fs.keepReg.has(own[i]), { method: 'flater', source: 'eiendom', defaultOn: false });
+        if (!fs.straddle && fs.keepN === fs.n) continue; // bare takutstikk over grensen: hele bygget er vårt
+        if (!fs.straddle && fs.keepN > 0) {
+          splitPart(pid, cells, (i) => fs.keepReg.has(own[i]), { method: 'flater', source: 'eiendom', defaultOn: false, drop });
           continue;
         }
         // grenselinjen over taket: celler på grensen mellom innenfor/utenfor
@@ -1790,10 +1800,10 @@
             if (inPart[k] && inProp[k] !== inProp[i]) bpts.push([(cx(i) + cx(k)) / 2, (cy(i) + cy(k)) / 2]);
           }
         }
-        if (bpts.length < 8) { splitPart(pid, cells, (i) => inProp[i], { method: 'grense', source: 'eiendom', defaultOn: false }); continue; }
+        if (bpts.length < 8) { splitPart(pid, cells, (i) => inProp[i], { method: 'grense', source: 'eiendom', defaultOn: false, drop }); continue; }
         const L0 = fitLineCells(bpts);
         const st = straightSplit(cells, L0.ang, L0.c, (i) => inProp[i]);
-        splitPart(pid, cells, st.keep, { method: st.how === 'midt' ? 'midt' : 'grense', source: 'eiendom', defaultOn: false });
+        splitPart(pid, cells, st.keep, { method: st.how === 'midt' ? 'midt' : 'grense', source: 'eiendom', defaultOn: false, drop });
       }
     }
     // Flere adresser på samme tak (tomannsbolig uten eiendomsgrense gjennom bygget, eller seksjonert bolig):
@@ -1836,6 +1846,19 @@
       }
     }
 
+    // Datautsnittet må dekke vår del av bygget (naboens del bare når skillet legges midt i bygget)
+    if (property) {
+      const mm = splitMeta.get(mainPid);
+      touchesBorder = false;
+      for (let i = 0; i < N && !touchesBorder; i++) {
+        if (!roof[i] || own[i] < 0) continue;
+        const pid = partOfRegion[own[i]];
+        if (neighborParts.has(pid)) continue;
+        if (splitOf.has(pid) && !(splitOf.get(pid).from === mainPid && mm && mm.method === 'midt')) continue;
+        const r = Math.floor(i / w), c = i % w;
+        if (r < 2 || c < 2 || r > h - 3 || c > w - 3) touchesBorder = true;
+      }
+    }
     // --- 8. presist projisert areal (subpiksel takkant)
     const isRoof = (i) => roof[i] > 0;
     const edgeFrac = (iIn, iOut) => {
