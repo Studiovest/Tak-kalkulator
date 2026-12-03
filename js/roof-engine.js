@@ -2012,11 +2012,12 @@
     const idToFacet = new Map(facets.map((f) => [f.id, f]));
 
     // polygon per flate (for kart): rette kanter, felles kanter og hjørner med naboflatene
-    let vec = null;
+    let vec = null, vecLab = null, vecOcc = null;
     {
       const fIdx = new Map(facets.map((f, k) => [f.id, k]));
       const lab = new Int32Array(N).fill(-1);
       for (let i = 0; i < N; i++) if (roof[i] && fIdx.has(own[i])) lab[i] = fIdx.get(own[i]);
+      vecLab = lab;
       try {
         cleanLabels(lab, w, h, res);
         // takkant dekket av noe høyere (trekrone over kanten, annet bygg): kantpunktet er ikke synlig
@@ -2024,6 +2025,7 @@
           const Tl = isFinite(hp[iIn]) ? Math.max(1.0, 0.5 * hp[iIn]) : T;
           return isFinite(hgt[iOut]) && hgt[iOut] >= Tl && z[iOut] >= z[iIn] - 0.3;
         };
+        vecOcc = occ;
         vec = vectorizeFacets({ w, h, x0, y0, res, lab, planes: facets.map((f) => f.plane), partOf: facets.map((f) => f.part), frac: edgeFrac, occ });
         if (vec) {
           const cnt = new Float64Array(facets.length);
@@ -2032,49 +2034,6 @@
         }
       } catch (err) { vec = null; }
     }
-    // Tak under trekroner: celler innenfor flatens rette omriss som er dekket av noe som ligger over takplanet
-    // (tre over takkanten). Den rette takkanten går gjennom dem; arealet legges til som anslag.
-    const occCount = (f, rings) => {
-      let mnx = Infinity, mny = Infinity, mxx = -Infinity, mxy = -Infinity;
-      for (const rg of rings) for (const p of rg) { mnx = Math.min(mnx, p[0]); mny = Math.min(mny, p[1]); mxx = Math.max(mxx, p[0]); mxy = Math.max(mxy, p[1]); }
-      const c0 = Math.max(0, Math.floor((mnx - x0) / res)), c1 = Math.min(w - 1, Math.ceil((mxx - x0) / res));
-      const r0 = Math.max(0, Math.floor((y0 - mxy) / res)), r1 = Math.min(h - 1, Math.ceil((y0 - mny) / res));
-      let n = 0;
-      for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
-        const i = r * w + c;
-        if (roof[i]) continue;
-        const x = cx(i), y = cy(i);
-        let ins = 0;
-        for (const rg of rings) if (pointInPoly(x, y, rg)) ins++;
-        if (!(ins % 2)) continue;
-        const zp = f.plane.a * (x - ox) + f.plane.b * (y - oy) + f.plane.c;
-        const Tl = Math.max(1.0, 0.5 * (zp - ground[i]));
-        if (isFinite(hgt[i]) && hgt[i] >= Tl && z[i] >= zp - 0.3) n++;
-      }
-      return n;
-    };
-    let vecOkArea = 0, vecAllArea = 0;
-    facets.forEach((f, k) => {
-      const v = vec ? vec.facets[k] : null;
-      const nOcc = v && v.ok && v.rings.length ? occCount(f, v.rings) : 0;
-      const occA = nOcc * res * res;
-      const good = v && v.ok && v.rings.length && Math.abs(v.area - v.cellArea - occA) <= Math.max(2.5, 0.25 * v.cellArea);
-      vecAllArea += f.projArea;
-      if (good) {
-        f.rings = v.rings; f.polyArea = v.area; f.straight = true; vecOkArea += f.projArea;
-        if (occA >= 0.75) {
-          const cosT = 1 / Math.sqrt(1 + f.plane.a * f.plane.a + f.plane.b * f.plane.b);
-          f.treeProj = occA; f.treeArea = occA / cosT; f.treeSig = (0.3 * occA) / cosT;
-          f.projArea += occA; f.area += f.treeArea;
-        }
-        return;
-      }
-      const c = contours(w, h, x0, y0, res, (i) => own[i] === f.id, () => 0.5);
-      f.rings = c.loops.map((l) => simplifyRing(l, Math.max(0.12, res * 0.6))).filter((l) => l.length >= 3);
-      f.straight = false;
-    });
-    const vecGood = vec && vecAllArea > 0 && vecOkArea / vecAllArea >= 0.9;
-
     // --- 9b. Tre eller tak? Mindre flater som oppfører seg som vegetasjon tas ut av taket (egen del, ikke krysset av).
     //  Tak har rette kanter rettet inn etter bygget, skarpt fall ved takkanten og jevn flate. Tre/busk har ru flate,
     //  ujevnt omriss, kanter som skrår gradvis ned og tilfeldig retning.
@@ -2135,10 +2094,69 @@
         // Ekte småflater (ark, kvist, vindfang) er like jevne som resten av taket (målt: høyst ~1,6× hovedtaket).
         if (score >= 3 || (rmsRatio >= 3 && f.rms >= 0.06 && score >= 2) || (rmsRatio >= 4 && f.rms >= 0.08)) {
           const vp = nextPid++;
-          f.part = vp; partOfRegion[f.id] = vp; vegParts.add(vp);
+          f.part = vp; partOfRegion[f.id] = vp; vegParts.add(vp); f.isVeg = true;
         }
       }
+      // Tegn takflatene på nytt uten vegetasjonen: takkanten går da rett forbi treet (som ved trekrone over kanten)
+      if (vec && facets.some((f) => f.isVeg)) {
+        try {
+          const vegIdx = new Set(facets.map((f, k) => (f.isVeg ? k : -1)).filter((k) => k >= 0));
+          const lab2 = vecLab.slice();
+          for (let i = 0; i < N; i++) if (vegIdx.has(lab2[i])) lab2[i] = -1;
+          const v2 = vectorizeFacets({ w, h, x0, y0, res, lab: lab2, planes: facets.map((f) => f.plane), partOf: facets.map((f) => f.part), frac: edgeFrac, occ: vecOcc });
+          if (v2) {
+            const cnt = new Float64Array(facets.length);
+            for (let i = 0; i < N; i++) if (lab2[i] >= 0) cnt[lab2[i]]++;
+            v2.facets.forEach((vf, k) => { vf.cellArea = cnt[k] * res * res; });
+            vec = v2;
+          }
+        } catch (err) { /* behold første tegning */ }
+      }
     }
+
+
+    // Tak under trekroner: celler innenfor flatens rette omriss som er dekket av noe som ligger over takplanet
+    // (tre over takkanten). Den rette takkanten går gjennom dem; arealet legges til som anslag.
+    const occCount = (f, rings) => {
+      let mnx = Infinity, mny = Infinity, mxx = -Infinity, mxy = -Infinity;
+      for (const rg of rings) for (const p of rg) { mnx = Math.min(mnx, p[0]); mny = Math.min(mny, p[1]); mxx = Math.max(mxx, p[0]); mxy = Math.max(mxy, p[1]); }
+      const c0 = Math.max(0, Math.floor((mnx - x0) / res)), c1 = Math.min(w - 1, Math.ceil((mxx - x0) / res));
+      const r0 = Math.max(0, Math.floor((y0 - mxy) / res)), r1 = Math.min(h - 1, Math.ceil((y0 - mny) / res));
+      let n = 0;
+      for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
+        const i = r * w + c;
+        if (roof[i]) continue;
+        const x = cx(i), y = cy(i);
+        let ins = 0;
+        for (const rg of rings) if (pointInPoly(x, y, rg)) ins++;
+        if (!(ins % 2)) continue;
+        const zp = f.plane.a * (x - ox) + f.plane.b * (y - oy) + f.plane.c;
+        const Tl = Math.max(1.0, 0.5 * (zp - ground[i]));
+        if (isFinite(hgt[i]) && hgt[i] >= Tl && z[i] >= zp - 0.3) n++;
+      }
+      return n;
+    };
+    let vecOkArea = 0, vecAllArea = 0;
+    facets.forEach((f, k) => {
+      const v = vec ? vec.facets[k] : null;
+      const nOcc = v && v.ok && v.rings.length ? occCount(f, v.rings) : 0;
+      const occA = nOcc * res * res;
+      const good = v && v.ok && v.rings.length && Math.abs(v.area - v.cellArea - occA) <= Math.max(2.5, 0.25 * v.cellArea);
+      vecAllArea += f.projArea;
+      if (good) {
+        f.rings = v.rings; f.polyArea = v.area; f.straight = true; vecOkArea += f.projArea;
+        if (occA >= 0.75) {
+          const cosT = 1 / Math.sqrt(1 + f.plane.a * f.plane.a + f.plane.b * f.plane.b);
+          f.treeProj = occA; f.treeArea = occA / cosT; f.treeSig = (0.3 * occA) / cosT;
+          f.projArea += occA; f.area += f.treeArea;
+        }
+        return;
+      }
+      const c = contours(w, h, x0, y0, res, (i) => own[i] === f.id, () => 0.5);
+      f.rings = c.loops.map((l) => simplifyRing(l, Math.max(0.12, res * 0.6))).filter((l) => l.length >= 3);
+      f.straight = false;
+    });
+    const vecGood = vec && vecAllArea > 0 && vecOkArea / vecAllArea >= 0.9;
 
     // --- 10. takkanter
     const cellAt = (x, y) => {
