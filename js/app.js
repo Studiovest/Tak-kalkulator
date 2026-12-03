@@ -412,7 +412,7 @@
         return [['Skille mot annen bolig', esc(how)]];
       })(),
       ...(res.hiddenArea > 0.5 ? [['Skjult under takutstikk', `ca. ${fmt(res.hiddenArea, 1)} m² (antatt utstikk 50 cm ved takfot, 40 cm ved gavl, ± 15 cm)`]] : []),
-      ...(res.treeArea > 0.5 ? [['Tak under trekrone', `ca. ${fmt(res.treeArea, 1)} m², innenfor den rette takkanten (± 30 %)`]] : []),
+      ...(res.treeArea > 0.5 ? [['Tak dekket av tre e.l.', `ca. ${fmt(res.treeArea, 1)} m² ved takkanten, regnet innenfor den rette takkanten (± 30 %)`]] : []),
       ...(current.base.parts.some((p2) => p2.kind === 'vegetation') ? [['Trær inntil taket', 'Flater som oppfører seg som vegetasjon er skilt ut og ikke med']] : []),
       ['Avvik fra plane flater', `${fmt(res.meanRms * 100, 1)} cm`],
       ['Andel målt på plane flater', `${fmt(res.planarShare * 100, 0)} %`],
@@ -444,7 +444,7 @@
       else if (current.property && p2.insideProperty < 0.9) notes.push('delvis utenfor eiendommen');
       if (p2.hiddenArea > 0.5) notes.push(`inkl. ca. ${fmt(p2.hiddenArea, 0)} m² under takutstikket over`);
       const tree = base.allFacets.filter((f) => f.partNo === p2.no).reduce((t, f) => t + (f.treeArea || 0), 0);
-      if (tree > 0.5) notes.push(`inkl. ca. ${fmt(tree, 0)} m² under trekrone`);
+      if (tree > 0.5) notes.push(`inkl. ca. ${fmt(tree, 0)} m² dekket av tre e.l. ved takkanten`);
       const note = notes.length ? ' <span class="muted">' + notes.map(esc).join(', ') + '</span>' : '';
       return `<li class="${sel.has(p2.no) ? 'on' : ''}"><label><input type="checkbox" data-no="${p2.no}" ${sel.has(p2.no) ? 'checked' : ''}><span class="pname">${esc(p2.label)}${note}</span><span class="pchips">${chips}</span><span class="pval">${fmt(p2.area, 0)} m²<small>${p2.flat ? 'flatt' : fmt(p2.pitch, 0) + '°'}</small></span></label></li>`;
     }).join('');
