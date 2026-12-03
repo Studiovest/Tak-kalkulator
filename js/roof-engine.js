@@ -1733,7 +1733,7 @@
       return moved;
     }
     // Rett skillelinje: retning rettet inn etter mønet, flyttet til midten av bygget når den ligger nær.
-    function straightSplit(cells, ang0, s0Pt, ourTest) {
+    function straightSplit(cells, ang0, s0Pt, ourTest, allowMid) {
       const u = partAxis(cells);
       let ang = ang0;
       for (const c of [u, u + PI / 2]) if (angDiff180(ang0, c) < 30 / DEG) { ang = c; break; }
@@ -1742,7 +1742,8 @@
       const smin = sv[Math.floor(0.02 * (sv.length - 1))], smax = sv[Math.floor(0.98 * (sv.length - 1))];
       const smid = (smin + smax) / 2, s0 = nx * s0Pt[0] + ny * s0Pt[1];
       let s = s0, how = 'linje';
-      if (Math.abs(s0 - smid) <= Math.max(2.0, 0.12 * (smax - smin))) { s = smid; how = 'midt'; }
+      // midt i bygget: bare for hovedhuset i en tomannsbolig (et bygg på inntil ~32 m), der grensen ligger nær midten
+      if (allowMid && smax - smin <= 32 && Math.abs(s0 - smid) <= Math.max(2.0, 0.12 * (smax - smin))) { s = smid; how = 'midt'; }
       let pos = 0, neg = 0;
       for (const i of cells) if (ourTest(i)) { if (nx * cx(i) + ny * cy(i) - s >= 0) pos++; else neg++; }
       const sign = pos >= neg ? 1 : -1;
@@ -1773,6 +1774,7 @@
       const pids = new Set();
       for (let i = 0; i < N; i++) if (roof[i] && own[i] >= 0) pids.add(partOfRegion[own[i]]);
       for (const pid of pids) {
+        if (neighborParts.has(pid)) continue; // naboens egen del (eget takplan): deles ikke
         const cells = partCellsOf(pid);
         if (!cells.length) continue;
         let nIn = 0;
@@ -1802,7 +1804,7 @@
         }
         if (bpts.length < 8) { splitPart(pid, cells, (i) => inProp[i], { method: 'grense', source: 'eiendom', defaultOn: false, drop }); continue; }
         const L0 = fitLineCells(bpts);
-        const st = straightSplit(cells, L0.ang, L0.c, (i) => inProp[i]);
+        const st = straightSplit(cells, L0.ang, L0.c, (i) => inProp[i], pid === mainPid);
         splitPart(pid, cells, st.keep, { method: st.how === 'midt' ? 'midt' : 'grense', source: 'eiendom', defaultOn: false, drop });
       }
     }
@@ -1835,7 +1837,7 @@
           let k;
           if (!fs.straddle && fs.keepN > 0 && fs.keepN < fs.n) { const kr = fs.keepReg; k = (i) => kr.has(own[i]); method = 'flater'; }
           else {
-            const st = straightSplit(cells, ang0, mid, ourSide);
+            const st = straightSplit(cells, ang0, mid, ourSide, true);
             k = st.keep; if (st.how === 'midt') method = 'midt';
           }
           const prev = keepAll;
