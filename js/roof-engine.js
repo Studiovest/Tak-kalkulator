@@ -2132,7 +2132,8 @@
         if (axis !== null && Math.atan(sl) * DEG > 8) { const d = Math.abs(Math.atan2(f.plane.a, -f.plane.b) - axis) % (PI / 2); align = Math.min(d, PI / 2 - d) * DEG; }
         const score = (rmsRatio >= 2 && f.rms >= 0.05 ? 1 : 0) + (pl < 0.85 ? 1 : 0) + (snapShare < 0.5 ? 1 : 0) + (sharp < 0.55 ? 1 : 0) + (align > 15 ? 1 : 0);
         f.veg = { rmsRatio, pl, snapShare, sharp, align, score };
-        if (score >= 3 || (rmsRatio >= 3 && f.rms >= 0.06 && score >= 2)) {
+        // Ekte småflater (ark, kvist, vindfang) er like jevne som resten av taket (målt: høyst ~1,6× hovedtaket).
+        if (score >= 3 || (rmsRatio >= 3 && f.rms >= 0.06 && score >= 2) || (rmsRatio >= 4 && f.rms >= 0.08)) {
           const vp = nextPid++;
           f.part = vp; partOfRegion[f.id] = vp; vegParts.add(vp);
         }
