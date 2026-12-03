@@ -176,18 +176,75 @@ const scenarios = [
   },
 ];
 
+// ---------- Tak over tak (to møner / sprang) og tomannsboliger ----------
+// Fasit integreres numerisk: synlig flate per komponent / cos(helning) + skjult stripe under overliggende utstikk.
+function composite(comps) {
+  return (u, v) => { let best = null; for (const c of comps) { const zz = c.z(u, v); if (zz !== null && (best === null || zz > best)) best = zz; } return best; };
+}
+function visibleArea(comps, u0, u1, v0, v1, st = 0.02) {
+  let A = 0;
+  for (let u = u0 + st / 2; u < u1; u += st) for (let v = v0 + st / 2; v < v1; v += st) {
+    let best = -Infinity, th = 0;
+    for (const c of comps) { const zz = c.z(u, v); if (zz !== null && zz > best) { best = zz; th = c.th; } }
+    if (best > -Infinity) A += st * st / Math.cos(th);
+  }
+  return A;
+}
+const t30 = Math.tan(30 * D), t35 = Math.tan(35 * D), t15 = Math.tan(15 * D);
+// S1: forskjøvet saltak – høy fløy A og lav fløy B langs samme mønelinje; A sitt gavlutstikk (0,5 m) går over B
+const S1 = [
+  { th: 30 * D, z: (u, v) => (u >= -8.5 && u <= 0.5 && Math.abs(v) <= 5) ? (4.5 - Math.abs(v)) * t30 : null },
+  { th: 30 * D, z: (u, v) => (u >= 0 && u <= 7.5 && Math.abs(v) <= 4.5) ? -1.2 + (4.0 - Math.abs(v)) * t30 : null },
+];
+// S2: parallelle saltak – høyt hovedtak A, lavere saltak B på nordsiden; A sin takfot (0,5 m utstikk) går over B
+const S2 = [
+  { th: 35 * D, z: (u, v) => (Math.abs(u) <= 6.5 && Math.abs(v) <= 5) ? (4.5 - Math.abs(v)) * t35 : null },
+  { th: 30 * D, z: (u, v) => (Math.abs(u) <= 6.5 && v >= 4.5 && v <= 11.5) ? -1.6 + (3.25 - Math.abs(v - 7.75)) * t30 : null },
+];
+// S3: pulttak i to nivåer – A stiger mot nord, B stiger mot sør og er lavere; A sin høye kant går 0,5 m over B
+const S3 = [
+  { th: 15 * D, z: (u, v) => (Math.abs(u) <= 6 && v >= -5.5 && v <= 0.5) ? (v + 5.5) * t15 : null },
+  { th: 15 * D, z: (u, v) => (Math.abs(u) <= 6 && v >= 0 && v <= 5.5) ? (5.5 - v) * t15 - 0.9 : null },
+];
+// S4: saltak med sprang i sørflaten – øvre del går 0,5 m ut over nedre del (samme helning, 0,9 m lavere)
+const S4 = [
+  { th: 30 * D, z: (u, v) => (Math.abs(u) <= 6.5 && v >= -2.5 && v <= 5) ? (4.5 - Math.abs(v)) * t30 : null },
+  { th: 30 * D, z: (u, v) => (Math.abs(u) <= 6.5 && v >= -5 && v <= -2.0) ? (4.5 - Math.abs(v)) * t30 - 0.9 : null },
+];
+scenarios.push(
+  { name: 'To møner: forskjøvet saltak (lav fløy under gavlutstikk)', roofFn: composite(S1), eave: 3.0, propRect: [-15, -14, 15, 14], truth: visibleArea(S1, -9, 8, -6, 6) + 0.5 * 9 / Math.cos(30 * D), hidden: 0.5 * 9 / Math.cos(30 * D), expectParts: ['main', 'annex'] },
+  { name: 'To møner: parallelle saltak, øvre takfot over nedre tak', roofFn: composite(S2), eave: 3.0, propRect: [-15, -14, 15, 16], truth: visibleArea(S2, -7, 7, -6, 12) + 0.5 * 13 / Math.cos(30 * D), hidden: 0.5 * 13 / Math.cos(30 * D), expectParts: ['main', 'annex'] },
+  { name: 'Pulttak i to nivåer (høy kant over lavt tak)', roofFn: composite(S3), eave: 3.0, propRect: [-15, -14, 15, 14], truth: visibleArea(S3, -7, 7, -6, 6) + 0.5 * 12 / Math.cos(15 * D), hidden: 0.5 * 12 / Math.cos(15 * D), expectParts: ['main', 'annex'] },
+  { name: 'Saltak med sprang i takflaten (øvre del over nedre)', roofFn: composite(S4), eave: 3.0, propRect: [-15, -14, 15, 14], truth: visibleArea(S4, -7, 7, -6, 6) + 0.5 * 13 / Math.cos(30 * D), hidden: 0.5 * 13 / Math.cos(30 * D), expectParts: ['main', 'annex'] },
+);
+// Tomannsboliger: fasit = egen halvdel (deling midt i bygget, u = 0), med mindre annet er oppgitt
+const HALF = (10 + 0.5) * (9 + 1) / Math.cos(30 * D);
+const WHOLE20 = (20 + 1) * (9 + 1) / Math.cos(30 * D);
+const twoHalves = (u, v) => {
+  if (!(Math.abs(u) <= 10.5 && Math.abs(v) <= 5)) return null;
+  return u < 0 ? (4.5 - Math.abs(v)) * t30 : 0.12 + (4.5 - Math.abs(v)) * Math.tan(31 * D); // høyre bolig litt høyere/brattere
+};
+scenarios.push(
+  { name: 'Tomannsbolig, skjev grense 1 m fra midten (gjennomgående tak)', roofFn: gable(20, 9, 0.5, 30 * D), eave: 3.0, propPoly: [[-16, -12], [0.3, -12], [1.8, 12], [-16, 12]], seedUV: [-5, 0], truth: HALF, expectParts: ['main', 'neighbor'] },
+  { name: 'Tomannsbolig, to halvdeler med hver sine flater (skjev grense)', roofFn: twoHalves, eave: 3.0, propPoly: [[-16, -12], [-1.2, -12], [2.5, 12], [-16, 12]], seedUV: [-5, 0], truth: HALF, expectParts: ['main', 'neighbor'] },
+  { name: 'Enebolig, takutstikk 0,8 m over eiendomsgrensen', roofFn: gable(12, 9, 0.5, 30 * D), eave: 3.0, propRect: [-15, -14, 15, 4.2], truth: GABLE_TRUTH, expectParts: ['main'] },
+  { name: 'Tomannsbolig på samme eiendom (to adresser)', roofFn: gable(20, 9, 0.5, 30 * D), eave: 3.0, propRect: [-16, -12, 16, 12], seedUV: [-5, 0], units: [[5, 0, true]], truth: WHOLE20, expectParts: ['main', 'neighbor'], neighborOn: true },
+  { name: 'Tomannsbolig uten eiendomsdata, naboadresse på taket', roofFn: gable(20, 9, 0.5, 30 * D), eave: 3.0, propRect: null, seedUV: [-5, 0], units: [[5, 0, false]], truth: HALF, expectParts: ['main', 'neighbor'] },
+);
+
 module.exports = { makeScene, cases, scenarios, rect, rectRing, D };
 if (require.main === module) {
 let fails = 0;
 for (const sc0 of scenarios) {
   const sc = makeScene({ res: 0.25, rot: 17 * D, roofFn: sc0.roofFn, extras: sc0.extras || [], eave: sc0.eave, density: 4, noise: 0.03, seed: 11, size: 48 });
   const seed = sc0.seedUV ? sc.toWorld(sc0.seedUV[0], sc0.seedUV[1]) : [sc.E0, sc.N0];
-  const property = sc0.propRect ? [rect(sc.toWorld, ...sc0.propRect)] : null;
-  const r = RE.analyzeRoof({ dom: sc.dom, dtm: sc.dtm, footprint: null, property, seed });
+  const property = sc0.propPoly ? [sc0.propPoly.concat([sc0.propPoly[0]]).map(([u, v]) => sc.toWorld(u, v))] : sc0.propRect ? [rect(sc.toWorld, ...sc0.propRect)] : null;
+  const units = (sc0.units || []).map(([u, v, same]) => { const [E, N] = sc.toWorld(u, v); return { E, N, label: 'Nabo', sameProperty: same }; });
+  const r = RE.analyzeRoof({ dom: sc.dom, dtm: sc.dtm, footprint: null, property, seed, units });
   if (!r.ok) { console.log('FEIL', sc0.name, r.error); fails++; continue; }
   const kinds = r.parts.map((p) => p.kind + (p.on ? '✓' : '✗') + ' ' + p.area.toFixed(0) + 'm²');
   const okArea = Math.abs(r.totalArea - sc0.truth) <= 2 * r.sigArea;
-  const okParts = sc0.expectParts.every((k) => r.parts.some((p) => p.kind === k)) && r.parts.filter((p) => p.on).every((p) => p.kind === 'main' || p.kind === 'annex');
+  const okParts = sc0.expectParts.every((k) => r.parts.some((p) => p.kind === k)) && r.parts.filter((p) => p.on).every((p) => p.kind === 'main' || p.kind === 'annex' || (p.kind === 'neighbor' && sc0.neighborOn));
   // avkrysning: alle deler på skal gi summen av delene
   const all = RE.summarize(r, r.parts.map((p) => p.no));
   const partSum = r.parts.reduce((t, p) => t + p.area, 0);

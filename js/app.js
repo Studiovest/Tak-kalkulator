@@ -180,7 +180,13 @@
       // Laserdata, eiendomsgrense og bygningsomriss hentes samtidig
       const pre = [place.E - 40, place.N - 40, place.E + 40, place.N + 40];
       const preP = Data.fetchElevation(pre).catch((e) => e);
-      const [property, bres] = await Promise.all([Data.fetchProperty(place), Data.osmBuildings(place.lat, place.lon, 80).catch(() => null)]);
+      const [property, bres, near] = await Promise.all([Data.fetchProperty(place), Data.osmBuildings(place.lat, place.lon, 80).catch(() => null), Data.nearbyAddresses(place.lat, place.lon, 40)]);
+      // andre adresser (andre boliger i samme bygg kjennes igjen i analysen)
+      const me = place.addr || {};
+      const units = near.filter((a) => a.label !== place.label && Math.hypot(a.E - place.E, a.N - place.N) > 1).map((a) => ({
+        E: a.E, N: a.N, label: a.label,
+        sameProperty: !!(me.gnr && a.gnr === me.gnr && a.bnr === me.bnr && (a.fnr || 0) === (me.fnr || 0) && a.kommunenr === me.kommunenr),
+      }));
       const buildings = bres || [];
       if (!bres) setStep(1, 'bygningskart svarer ikke, måler fra laserdata og eiendomsgrense');
       drawNearby(buildings);
@@ -214,7 +220,7 @@
       await tick();
       const others = buildings.filter((b) => b !== building && bboxOverlap(ringsBBox(b.rings), bbox)).map((b) => b.rings);
       const conv = UTM.convergence(place.lat, place.lon);
-      const run = (el, fp, prop) => RoofEngine.analyzeRoof({ dom: el.dom, dtm: el.dtm, footprint: fp ? fp.rings : null, property: prop ? prop.rings : null, others, seed: [place.E, place.N], convergence: conv });
+      const run = (el, fp, prop) => RoofEngine.analyzeRoof({ dom: el.dom, dtm: el.dtm, footprint: fp ? fp.rings : null, property: prop ? prop.rings : null, others, units, seed: [place.E, place.N], convergence: conv });
       let usedProperty = property;
       let res = run(elev, building, usedProperty);
       if (!res.ok && building && !opts.drawn) {
@@ -327,13 +333,14 @@
       if (on) facetPolys.set(f.no, poly);
       if (on && f.area >= 2) L.marker(ll([f.cx, f.cy]), { icon: L.divIcon({ className: 'facetLabel', html: String(f.no) }), interactive: false }).addTo(resultLayer);
     }
-    const edgeStyle = { takfot: { color: '#27b4d8', weight: 5 }, gavl: { color: '#ffffff', weight: 2.5, dashArray: '7 6' }, topp: { color: '#ffffff', weight: 2.5 }, flat: { color: '#ffffff', weight: 3 }, ukjent: { color: '#ffffff', weight: 2 } };
+    const edgeStyle = { takfot: { color: '#27b4d8', weight: 5 }, gavl: { color: '#ffffff', weight: 2.5, dashArray: '7 6' }, topp: { color: '#ffffff', weight: 2.5 }, flat: { color: '#ffffff', weight: 3 }, ukjent: { color: '#ffffff', weight: 2 }, skille: { color: '#ff4fa3', weight: 4, dashArray: '1 8' } };
     for (const e of res.edges) L.polyline([ll(e.a), ll(e.b)], Object.assign({ opacity: 0.95, interactive: false, lineCap: 'round', smoothFactor: 0 }, edgeStyle[e.type] || edgeStyle.ukjent)).addTo(resultLayer);
     const lineStyle = { 'møne': { color: '#ff6a13', weight: 5 }, grat: { color: '#f2c200', weight: 4 }, kilrenne: { color: '#3b82f6', weight: 5 } };
     for (const l of res.lines) L.polyline((l.pts || [l.a, l.b]).map(ll), Object.assign({ opacity: 0.95, lineCap: 'round', lineJoin: 'round', smoothFactor: 0 }, lineStyle[l.type])).bindTooltip(`${cap(l.type)}: ${fmt(l.length, 1)} m`, { sticky: true }).addTo(resultLayer);
     hideMeasuredFootprints(base);
     $('legend').hidden = false;
     $('legendProp').hidden = !current.property;
+    $('legendSplit').hidden = !base.allEdges.some((e) => e.type === 'skille');
     if (fit) {
       const allLL = [];
       base.outline.forEach((r) => r.forEach((p) => allLL.push(ll(p))));
@@ -398,6 +405,13 @@
       ['Laserdata', esc(current.source)],
       ['Bygningsomriss', esc(current.footprintSource)],
       ['Eiendomsgrense', current.property ? esc('Matrikkelen, ' + current.property.label) : 'Ikke funnet, måler rundt punktet'],
+      ...(() => {
+        const mp = current.base.parts.find((p2) => p2.isMain);
+        if (!mp || !mp.split) return [];
+        const how = { flater: 'Der takflatene til boligene møtes', midt: 'Midt i bygget, vinkelrett på mønet', grense: 'Eiendomsgrensen, rettet inn vinkelrett på mønet', adresser: 'Midt mellom adressepunktene' }[mp.split.method] || '';
+        return [['Skille mot annen bolig', esc(how)]];
+      })(),
+      ...(res.hiddenArea > 0.5 ? [['Skjult under takutstikk', `ca. ${fmt(res.hiddenArea, 1)} m² (antatt utstikk 50 cm ved takfot, 40 cm ved gavl, ± 15 cm)`]] : []),
       ['Avvik fra plane flater', `${fmt(res.meanRms * 100, 1)} cm`],
       ['Andel målt på plane flater', `${fmt(res.planarShare * 100, 0)} %`],
       ['Usikkerhet takareal (95 %)', `± ${fmt(2 * res.sigArea, 1)} m²`],
@@ -420,7 +434,13 @@
     $('propLabel').textContent = current.property ? `Eiendom ${current.property.label}, ${fmt(current.property.area, 0)} m² tomt` : 'Eiendomsgrense ikke funnet';
     $('partList').innerHTML = base.parts.map((p2) => {
       const chips = p2.facetNos.slice(0, 8).map((no) => `<i style="background:${COLORS[(no - 1) % COLORS.length]}"></i>`).join('');
-      const note = p2.clipped ? ' <span class="muted">kuttet ved eiendomsgrensen</span>' : (current.property && p2.insideProperty < 0.9 ? ' <span class="muted">delvis utenfor eiendommen</span>' : '');
+      const SPLIT = { flater: 'delt der takflatene til boligene møtes', midt: 'delt midt i bygget', grense: 'delt langs eiendomsgrensen, rettet inn etter bygget', adresser: 'delt midt mellom adressene' };
+      const notes = [];
+      if (p2.split) notes.push(SPLIT[p2.split.method] || 'delt mot nabobolig');
+      else if (p2.kind === 'neighbor') notes.push('kryss av for å ta med hele bygget');
+      else if (current.property && p2.insideProperty < 0.9) notes.push('delvis utenfor eiendommen');
+      if (p2.hiddenArea > 0.5) notes.push(`inkl. ca. ${fmt(p2.hiddenArea, 0)} m² under takutstikket over`);
+      const note = notes.length ? ' <span class="muted">' + notes.map(esc).join(', ') + '</span>' : '';
       return `<li class="${sel.has(p2.no) ? 'on' : ''}"><label><input type="checkbox" data-no="${p2.no}" ${sel.has(p2.no) ? 'checked' : ''}><span class="pname">${esc(p2.label)}${note}</span><span class="pchips">${chips}</span><span class="pval">${fmt(p2.area, 0)} m²<small>${p2.flat ? 'flatt' : fmt(p2.pitch, 0) + '°'}</small></span></label></li>`;
     }).join('');
     $('partList').querySelectorAll('input').forEach((i) => i.addEventListener('change', () => togglePart(+i.dataset.no, i.checked)));

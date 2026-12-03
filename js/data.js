@@ -89,6 +89,19 @@
     }
   }
 
+  // Andre adresser i nærheten (for bygg med flere boliger: tomannsbolig, rekkehus, seksjonert bolig)
+  async function nearbyAddresses(lat, lon, radius = 40) {
+    try {
+      const params = new URLSearchParams({ lat, lon, radius: String(radius), treffPerSide: '40', koordsys: '4258', utkoordsys: '25833' });
+      const r = await fetchT(`${ADDR}/punktsok?${params}`, {}, 10000);
+      if (!r.ok) return [];
+      const j = await r.json();
+      return (j.adresser || []).map(mapAddr);
+    } catch (e) {
+      return [];
+    }
+  }
+
   // ---- Eiendomsgrenser (Kartverket Eiendom-API, matrikkelen) ----
   const EIENDOM = 'https://ws.geonorge.no/eiendom/v1';
   function polysFromGeoJSON(fc) {
@@ -233,7 +246,7 @@
     return { dom, dtm, source };
   }
 
-  const Data = { searchAddress, reverseAddress, osmBuildings, fetchElevation, fetchProperty };
+  const Data = { searchAddress, reverseAddress, nearbyAddresses, osmBuildings, fetchElevation, fetchProperty };
   if (typeof module !== 'undefined' && module.exports) module.exports = Data;
   else root.Data = Data;
 })(this);

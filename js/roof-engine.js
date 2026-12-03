@@ -979,6 +979,7 @@
     const footprint = input.footprint || null; // [ring, hole...] i UTM
     const others = input.others || []; // andre bygg [[ring...]...]
     const seed = input.seed || null; // [x,y]
+    const units = input.units || null; // andre adresser i nærheten [{E, N, label, sameProperty}]
     const conv = input.convergence || 0; // grader
     const P = Object.assign({
       minHeight: 1.2, // m over bakken for kandidat
@@ -1049,6 +1050,29 @@
         if (!insFp && zone[i]) for (const o of othersNear) if (inRings(x, y, o)) { otherMask[i] = 1; zone[i] = 0; break; }
       } else {
         zone[i] = !seed || Math.hypot(x - seed[0], y - seed[1]) <= P.maxRadius ? 1 : 0;
+      }
+    }
+    if (property) {
+      // Bygg som krysser eiendomsgrensen (tomannsbolig, rekkehus) analyseres i sin helhet og deles senere ved den
+      // mest sannsynlige skillelinjen: forhøyede celler som henger sammen med forhøyede celler på eiendommen tas med,
+      // inntil 30 m utenfor grensen.
+      const depth = new Int16Array(N).fill(-1);
+      const q = [];
+      for (let i = 0; i < N; i++) if (inProp[i] && hgt[i] > P.minHeight) { depth[i] = 0; q.push(i); }
+      const maxD = Math.round(30 / res);
+      for (let qi = 0; qi < q.length; qi++) {
+        const i = q[qi];
+        const r0 = Math.floor(i / w), c0 = i % w;
+        for (const [dr, dc] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) {
+          const r = r0 + dr, c = c0 + dc;
+          if (r < 0 || r >= h || c < 0 || c >= w) continue;
+          const k = r * w + c;
+          if (depth[k] >= 0 || !(hgt[k] > P.minHeight)) continue;
+          depth[k] = inProp[k] ? 0 : depth[i] + 1;
+          if (depth[k] > maxD) continue;
+          zone[k] = 1;
+          q.push(k);
+        }
       }
     }
     if (footprint && !property) {
@@ -1382,9 +1406,17 @@
         if (M < 0 || M === L || !candReg[M]) continue;
         const key = L < M ? L + ':' + M : M + ':' + L;
         let o = pairs.get(key);
-        if (!o) { o = { near: 0, mis: [], misGap: [] }; pairs.set(key, o); }
+        if (!o) { o = { near: 0, mis: [], misGap: [], dA: [], dB: [] }; pairs.set(key, o); }
         const pA = regions[L].plane, pB = regions[M].plane;
         const mis = Math.abs((planeZ(pA, i) + planeZ(pA, j)) / 2 - (planeZ(pB, i) + planeZ(pB, j)) / 2);
+        // fortegn for (z_lavest-id - z_høyest-id) i cellen på hver side: ved møne/kilrenne krysser planene hverandre
+        // mellom flatene (motsatt fortegn), ved sprang ligger det ene planet over det andre på begge sider
+        if (o.dA.length < 600) {
+          const lo = L < M ? pA : pB, hi = L < M ? pB : pA;
+          const iA = L < M ? i : j, iB = L < M ? j : i;
+          o.dA.push(planeZ(lo, iA) - planeZ(hi, iA));
+          o.dB.push(planeZ(lo, iB) - planeZ(hi, iB));
+        }
         if (Math.abs(dr) <= 1 && Math.abs(dc) <= 1) { o.near++; if (o.mis.length < 600) o.mis.push(mis); }
         else if (o.misGap.length < 600) o.misGap.push(mis);
       }
@@ -1401,6 +1433,11 @@
       let continuous;
       if (o.mis.length >= 3) continuous = percentile(o.mis, 0.5) < Math.max(0.4, res * tanSum);
       else continuous = o.misGap.length >= 3 && percentile(o.misGap, 0.5) < Math.max(0.4, 0.7 * tanSum);
+      // Sprang der det ene taket går ut over det andre (to møner i ulik høyde): planene krysser ikke mellom flatene.
+      if (continuous && o.dA.length >= 6) {
+        const mA = percentile(o.dA, 0.5), mB = percentile(o.dB, 0.5);
+        if (Math.sign(mA) === Math.sign(mB) && Math.min(Math.abs(mA), Math.abs(mB)) >= 0.25) continuous = false;
+      }
       // Et skrått tak som drenerer ned mot en flat flate (terrasse, veranda, carport) er et sprang, ikke en kilrenne.
       if (continuous && ((flatReg(A) && pitchedReg(B)) || (flatReg(B) && pitchedReg(A)))) {
         const fl = flatReg(A) ? A : B, pt = fl === A ? B : A;
@@ -1457,6 +1494,7 @@
     // hvilke deler som tas med i analysen (av- og påkrysning skjer i appen)
     const selected = new Uint8Array(regions.length);
     const keptParts = new Set();
+    const neighborParts = new Set();
     for (const P2 of partInfo.values()) {
       const area = P2.cells * res * res;
       const attached = (touchesPart.get(P2.pid) || new Set()).has(mainPid);
@@ -1466,6 +1504,8 @@
         const nearOk = property || footprint ? true : Math.hypot(P2.sx / P2.cells - mainCx, P2.sy / P2.cells - mainCy) <= 25;
         const planarOk = attached || P2.rmsW / P2.cells <= Math.max(0.08, 2.5 * sigma);
         keep = insideOk && nearOk && planarOk && area >= (attached ? 2 : 8);
+        // naboens halvdel med eget takplan (sprang ved skilleveggen): tas med som egen del, ikke krysset av
+        if (!keep && property && !insideOk && attached && planarOk && area >= 8) { keep = true; neighborParts.add(P2.pid); }
       }
       if (!keep) continue;
       keptParts.add(P2.pid);
@@ -1620,18 +1660,180 @@
       }
     }
     for (let i = 0; i < N; i++) if (roof[i] && own[i] < 0) roof[i] = 0;
-    // Deler som krysser eiendomsgrensen vesentlig (f.eks. tomannsbolig med felles tak) kuttes ved grensen.
+    // --- 7b. Bygg som deles med naboen (tomannsbolig, rekkehus).
+    // Eiendomsgrenser følger sjelden skilleveggen nøyaktig. Mest sannsynlige skillelinje:
+    //  1) der takflatene allerede er delt (to boliger har sjelden helt like takplan): følg flategrensen
+    //  2) ett gjennomgående tak: rett linje vinkelrett på mønet, lagt midt i bygget når grensen ligger nær midten,
+    //     ellers der eiendomsgrensen krysser taket
+    //  3) ligger alle flater hovedsakelig på egen tomt, er det bare takutstikk/unøyaktig grense: ingen deling
+    // Den andre boligens del blir en egen del som kan krysses av (hele bygget).
     const clippedParts = new Set();
-    if (property) {
-      const outCnt = new Map(), allCnt = new Map();
-      for (let i = 0; i < N; i++) {
-        if (!roof[i]) continue;
-        const pid = partOfRegion[own[i]];
-        allCnt.set(pid, (allCnt.get(pid) || 0) + 1);
-        if (!inProp[i]) outCnt.set(pid, (outCnt.get(pid) || 0) + 1);
+    const splitOf = new Map(); // ny del-id -> info
+    const splitMeta = new Map(); // delt del-id -> info
+    let nextPid = 1 << 20;
+    const partCellsOf = (pid) => { const a = []; for (let i = 0; i < N; i++) if (roof[i] && own[i] >= 0 && partOfRegion[own[i]] === pid) a.push(i); return a; };
+    function partAxis(cells) {
+      // mønets retning: arealvektet strøk for skrå flater (dobbel vinkel), ellers hovedaksen til cellene
+      let sx = 0, sy = 0;
+      const cnt = new Map();
+      for (const i of cells) cnt.set(own[i], (cnt.get(own[i]) || 0) + 1);
+      for (const [rid, n] of cnt) {
+        const pl = regions[rid].plane;
+        if (!pl) continue;
+        const sl = Math.hypot(pl.a, pl.b);
+        if (Math.atan(sl) * DEG <= 8) continue;
+        const st = Math.atan2(pl.a, -pl.b);
+        sx += n * Math.cos(2 * st); sy += n * Math.sin(2 * st);
       }
-      for (const [pid, n] of outCnt) if (n * res * res > 3 && n / allCnt.get(pid) > 0.08) clippedParts.add(pid);
-      if (clippedParts.size) for (let i = 0; i < N; i++) if (roof[i] && !inProp[i] && clippedParts.has(partOfRegion[own[i]])) { roof[i] = 0; own[i] = -1; }
+      if (sx || sy) return Math.atan2(sy, sx) / 2;
+      let mx = 0, my = 0;
+      for (const i of cells) { mx += cx(i); my += cy(i); }
+      mx /= cells.length; my /= cells.length;
+      let a = 0, b = 0, c2 = 0;
+      for (const i of cells) { const dx = cx(i) - mx, dy = cy(i) - my; a += dx * dx; b += dy * dy; c2 += dx * dy; }
+      return 0.5 * Math.atan2(2 * c2, a - b);
+    }
+    // Flytter cellene i delen der keep(i) er usann til en ny del (samme takplan, egne flater).
+    function splitPart(pid, cells, keep, meta) {
+      const newPid = nextPid++;
+      const cloneOf = new Map();
+      let moved = 0;
+      for (const i of cells) {
+        if (keep(i)) continue;
+        const rid = own[i];
+        let nid = cloneOf.get(rid);
+        if (nid === undefined) {
+          nid = regions.length;
+          const src = regions[rid];
+          regions.push({ id: nid, acc: src.acc, members: [], plane: src.plane });
+          partOfRegion.push(newPid);
+          cloneOf.set(rid, nid);
+        }
+        own[i] = nid;
+        if (label[i] === rid) label[i] = nid;
+        moved++;
+      }
+      for (const [rid, nid] of cloneOf) {
+        const src = regions[rid], keepM = [], moveM = [];
+        for (const m of src.members) (label[m] === nid ? moveM : keepM).push(m);
+        src.members = keepM; regions[nid].members = moveM;
+      }
+      if (!moved) return 0;
+      splitOf.set(newPid, Object.assign({ from: pid }, meta));
+      splitMeta.set(pid, Object.assign({ other: newPid }, meta));
+      clippedParts.add(pid);
+      return moved;
+    }
+    // Rett skillelinje: retning rettet inn etter mønet, flyttet til midten av bygget når den ligger nær.
+    function straightSplit(cells, ang0, s0Pt, ourTest) {
+      const u = partAxis(cells);
+      let ang = ang0;
+      for (const c of [u, u + PI / 2]) if (angDiff180(ang0, c) < 30 / DEG) { ang = c; break; }
+      const nx = -Math.sin(ang), ny = Math.cos(ang);
+      const sv = cells.map((i) => nx * cx(i) + ny * cy(i)).sort((a, b) => a - b);
+      const smin = sv[Math.floor(0.02 * (sv.length - 1))], smax = sv[Math.floor(0.98 * (sv.length - 1))];
+      const smid = (smin + smax) / 2, s0 = nx * s0Pt[0] + ny * s0Pt[1];
+      let s = s0, how = 'linje';
+      if (Math.abs(s0 - smid) <= Math.max(2.0, 0.12 * (smax - smin))) { s = smid; how = 'midt'; }
+      let pos = 0, neg = 0;
+      for (const i of cells) if (ourTest(i)) { if (nx * cx(i) + ny * cy(i) - s >= 0) pos++; else neg++; }
+      const sign = pos >= neg ? 1 : -1;
+      return { how, keep: (i) => sign * (nx * cx(i) + ny * cy(i) - s) >= 0 };
+    }
+    // Deling etter flater: alle større flater ligger klart på én side av linjen?
+    function facetSplit(cells, sideOf) {
+      const rIn = new Map(), rAll = new Map();
+      for (const i of cells) { const r = own[i]; rAll.set(r, (rAll.get(r) || 0) + 1); if (sideOf(i)) rIn.set(r, (rIn.get(r) || 0) + 1); }
+      let straddle = false, keepN = 0;
+      const keepReg = new Set();
+      for (const [r, m] of rAll) {
+        const f = (rIn.get(r) || 0) / m;
+        if (m * res * res >= 3 && f > 0.25 && f < 0.75) straddle = true;
+        if (f >= 0.5) { keepReg.add(r); keepN += m; }
+      }
+      return { straddle, keepReg, keepN, n: cells.length };
+    }
+    const fitLineCells = (pts) => {
+      let mx = 0, my = 0;
+      for (const p of pts) { mx += p[0]; my += p[1]; }
+      mx /= pts.length; my /= pts.length;
+      let a = 0, b = 0, c2 = 0;
+      for (const p of pts) { const dx = p[0] - mx, dy = p[1] - my; a += dx * dx; b += dy * dy; c2 += dx * dy; }
+      return { ang: 0.5 * Math.atan2(2 * c2, a - b), c: [mx, my] };
+    };
+    if (property) {
+      const pids = new Set();
+      for (let i = 0; i < N; i++) if (roof[i] && own[i] >= 0) pids.add(partOfRegion[own[i]]);
+      for (const pid of pids) {
+        const cells = partCellsOf(pid);
+        if (!cells.length) continue;
+        let nIn = 0;
+        for (const i of cells) if (inProp[i]) nIn++;
+        const nOut = cells.length - nIn;
+        if (!(nOut * res * res > 3 && nOut / cells.length > 0.08)) continue;
+        const fs = facetSplit(cells, (i) => inProp[i]);
+        if (!fs.straddle) {
+          if (fs.keepN === fs.n || fs.keepN === 0) continue; // bare takutstikk over grensen: hele bygget er vårt
+          splitPart(pid, cells, (i) => fs.keepReg.has(own[i]), { method: 'flater', source: 'eiendom', defaultOn: false });
+          continue;
+        }
+        // grenselinjen over taket: celler på grensen mellom innenfor/utenfor
+        const inPart = new Uint8Array(N);
+        for (const i of cells) inPart[i] = 1;
+        const bpts = [];
+        for (const i of cells) {
+          const r0 = Math.floor(i / w), c0 = i % w;
+          for (const [dr, dc] of [[0, 1], [1, 0]]) {
+            const r = r0 + dr, c = c0 + dc;
+            if (r >= h || c >= w) continue;
+            const k = r * w + c;
+            if (inPart[k] && inProp[k] !== inProp[i]) bpts.push([(cx(i) + cx(k)) / 2, (cy(i) + cy(k)) / 2]);
+          }
+        }
+        if (bpts.length < 8) { splitPart(pid, cells, (i) => inProp[i], { method: 'grense', source: 'eiendom', defaultOn: false }); continue; }
+        const L0 = fitLineCells(bpts);
+        const st = straightSplit(cells, L0.ang, L0.c, (i) => inProp[i]);
+        splitPart(pid, cells, st.keep, { method: st.how === 'midt' ? 'midt' : 'grense', source: 'eiendom', defaultOn: false });
+      }
+    }
+    // Flere adresser på samme tak (tomannsbolig uten eiendomsgrense gjennom bygget, eller seksjonert bolig):
+    // del midt mellom adressepunktene, rettet inn etter mønet / flategrensen.
+    if (units && units.length && seed && !splitMeta.has(mainPid)) {
+      const cells = partCellsOf(mainPid);
+      const inPart = new Uint8Array(N);
+      for (const i of cells) inPart[i] = 1;
+      const onRoof = (E, Nn) => {
+        const c0 = Math.floor((E - x0) / res), r0 = Math.floor((y0 - Nn) / res), R = Math.round(1.5 / res);
+        for (let dr = -R; dr <= R; dr++) for (let dc = -R; dc <= R; dc++) {
+          const r = r0 + dr, c = c0 + dc;
+          if (r >= 0 && r < h && c >= 0 && c < w && inPart[r * w + c]) return true;
+        }
+        return false;
+      };
+      // med eiendomsgrense avgjør grensen deling mot andre eiendommer; her bare adresser på samme eiendom
+      const others = units.filter((u) => (!property || u.sameProperty) && isFinite(u.E) && isFinite(u.N) && Math.hypot(u.E - seed[0], u.N - seed[1]) > 3 && onRoof(u.E, u.N));
+      if (others.length && cells.length) {
+        let keepAll = () => true;
+        let method = 'adresser';
+        for (const o of others) {
+          const dx = o.E - seed[0], dy = o.N - seed[1];
+          const mid = [(o.E + seed[0]) / 2, (o.N + seed[1]) / 2];
+          const ang0 = Math.atan2(dy, dx) + PI / 2;
+          const nx = -Math.sin(ang0), ny = Math.cos(ang0);
+          const ourSide = (i) => (nx * (cx(i) - mid[0]) + ny * (cy(i) - mid[1])) * (nx * (seed[0] - mid[0]) + ny * (seed[1] - mid[1])) > 0;
+          const fs = facetSplit(cells, ourSide);
+          let k;
+          if (!fs.straddle && fs.keepN > 0 && fs.keepN < fs.n) { const kr = fs.keepReg; k = (i) => kr.has(own[i]); method = 'flater'; }
+          else {
+            const st = straightSplit(cells, ang0, mid, ourSide);
+            k = st.keep; if (st.how === 'midt') method = 'midt';
+          }
+          const prev = keepAll;
+          keepAll = (i) => prev(i) && k(i);
+        }
+        const same = others.every((o) => o.sameProperty);
+        splitPart(mainPid, cells, keepAll, { method, source: same ? 'samme-eiendom' : 'adresse', defaultOn: same, units: others.map((o) => o.label).filter(Boolean) });
+      }
     }
 
     // --- 8. presist projisert areal (subpiksel takkant)
@@ -1942,6 +2144,7 @@
     const lineSum = (t) => lines.filter((l) => l.type === t).reduce((s, l) => s + l.length, 0);
     void lineSum;
 
+    let hiddenPending = null;
     // --- 11b. kanter og linjer fra de rette flatepolygonene (samme geometri som vises i kartet)
     //  takkant: kant mot ikke-tak; sprang (vegg mellom to flater): kanten tilhører den øverste flaten;
     //  planskjæring i samme takdel: møne, grat eller kilrenne.
@@ -1960,8 +2163,15 @@
           const cosv = (-f.plane.a / sl) * nx + (-f.plane.b / sl) * ny;
           type = cosv > 0.6 ? 'takfot' : cosv < -0.6 ? 'topp' : 'gavl';
         }
-        newEdges.push({ a: A, b: B, length: Ls, type, facet: f.no, step });
+        const e = { a: A, b: B, length: Ls, type, facet: f.no, step };
+        newEdges.push(e);
+        return e;
       };
+      // To deler av samme bygg delt mellom boliger: skillelinje, ikke takkant
+      const splitPair = (pa, pb) => (splitOf.has(pa) && splitOf.get(pa).from === pb) || (splitOf.has(pb) && splitOf.get(pb).from === pa);
+      // Skjult takflate: der et høyere tak går ut over et lavere (sprang ≥ 0,5 m), fortsetter det lave taket inn under
+      // utstikket til veggen. Bredden ses ikke i laserdata; vi antar vanlig utstikk: 0,5 m (takfot) og 0,4 m (gavl).
+      const hiddenLen = new Map();
       for (const ch of vec.chains) {
         const P = ch.poly;
         if (!P || P.length < 2 || ch.kind === 'same') continue;
@@ -1996,17 +2206,26 @@
           if (ch.kind === 'outline') {
             if (fL) edgeFor(fL, A, B, false);
             else edgeFor(fR, B, A, false);
+          } else if (splitPair(fL.part, fR.part)) {
+            const Ls = Math.hypot(B[0] - A[0], B[1] - A[1]);
+            if (Ls >= 0.05) { newEdges.push({ a: A, b: B, length: Ls, type: 'skille', facet: fL.no }); newEdges.push({ a: B, b: A, length: Ls, type: 'skille', facet: fR.no }); }
           } else {
             // sprang: kanten hører til flaten som ligger høyest her
             const mx = (A[0] + B[0]) / 2, my = (A[1] + B[1]) / 2;
-            if (zAt(fL.plane, mx, my) >= zAt(fR.plane, mx, my)) edgeFor(fL, A, B, true);
-            else edgeFor(fR, B, A, true);
+            const zl = zAt(fL.plane, mx, my), zr = zAt(fR.plane, mx, my);
+            const e = zl >= zr ? edgeFor(fL, A, B, true) : edgeFor(fR, B, A, true);
+            if (e && ch.kind === 'step' && Math.abs(zl - zr) >= 0.5) {
+              const lo = zl >= zr ? fR : fL, up = zl >= zr ? fL : fR;
+              if (!hiddenLen.has(lo)) hiddenLen.set(lo, []);
+              hiddenLen.get(lo).push({ len: e.length, ov: e.type === 'gavl' ? 0.4 : 0.5, up, edge: e });
+            }
           }
         }
         flushLine();
       }
       edges.length = 0; edges.push(...newEdges);
       lines.length = 0; lines.push(...newLines);
+      hiddenPending = hiddenLen;
       // lengder per flate fra de rette kantene
       for (const f of facets) {
         const fe = newEdges.filter((e) => e.facet === f.no);
@@ -2061,19 +2280,29 @@
       ? (p2.flat && p2.medHeight < mainEave + 0.3) || (p2.pitch <= 12 && p2.medHeight < mainEave - 1.0)
       : p2.pitch <= 12 && p2.medHeight < Math.max(1.5, mainEave - 0.8);
     const rawById = new Map(partsRaw.map((p2) => [p2.pid, p2]));
+    const isNeighbor = (pid) => splitOf.has(pid) || neighborParts.has(pid);
     const attachedSet = new Set([mainPid]);
     const qq = [mainPid];
     while (qq.length) {
       const pid = qq.pop();
       for (const o of touchesPart.get(pid) || []) {
-        if (attachedSet.has(o) || !rawById.has(o)) continue;
+        if (attachedSet.has(o) || !rawById.has(o) || isNeighbor(o)) continue;
         attachedSet.add(o);
         if (!lowFlat(rawById.get(o))) qq.push(o);
       }
     }
     const parts = partsRaw.map((p2) => {
       let kind, label, on;
-      if (p2.isMain) { kind = 'main'; label = 'Hovedtak'; on = true; }
+      const sp = splitOf.get(p2.pid);
+      if (sp || neighborParts.has(p2.pid)) {
+        kind = 'neighbor';
+        const who = sp && sp.units && sp.units.length ? ` (${sp.units.join(', ')})` : '';
+        if (sp && sp.source === 'samme-eiendom') { label = 'Andre bolig på samme tak og eiendom' + who; on = true; }
+        else if (sp && sp.source === 'adresse') { label = 'Andre bolig i bygget' + who; on = false; }
+        else { label = 'Naboens del av bygget (tomannsbolig / rekkehus)'; on = false; }
+        p2.splitFrom = sp ? sp.from : null;
+      }
+      else if (p2.isMain) { kind = 'main'; label = 'Hovedtak'; on = true; }
       else if (attachedSet.has(p2.pid)) {
         if (lowFlat(p2)) { kind = 'terrace'; label = p2.flat ? 'Flat del lavere enn takfoten (terrasse, veranda, carport eller flatt tilbygg)' : 'Lav del inntil huset (terrasse, carport eller tilbygg med lavt tak)'; on = false; }
         else { kind = 'annex'; label = p2.flat ? 'Tilbygg med flatt tak' : 'Tilbygg, ark eller lavere takdel'; on = true; }
@@ -2083,13 +2312,51 @@
     }).sort((p2, q2) => (q2.isMain - p2.isMain) || (q2.area - p2.area));
     parts.forEach((p2, k) => { p2.no = k + 1; });
     for (const f of facets) { const p2 = parts.find((x) => x.pid === f.part); f.partNo = p2 ? p2.no : 0; }
+    // Skjult takflate under et høyere tak i samme bygg (to møner / sprang): bare mellom hovedtak og tilbygg
+    if (hiddenPending) {
+      const kindOf = (f) => { const p2 = parts.find((x) => x.pid === f.part); return p2 ? p2.kind : ''; };
+      const roofKind = (k) => k === 'main' || k === 'annex';
+      for (const [f, list] of hiddenPending) {
+        if (!roofKind(kindOf(f))) continue;
+        let len = 0, proj = 0;
+        for (const it of list) if (roofKind(kindOf(it.up)) && it.up.part !== f.part) { len += it.len; proj += it.len * it.ov; it.edge.overLower = f.no; }
+        if (proj < 0.5) continue;
+        const cosT = Math.cos(f.pitch / DEG);
+        f.hiddenLen = len;
+        f.hiddenProj = proj;
+        f.hiddenArea = proj / cosT;
+        f.hiddenSig = (len * 0.15) / cosT; // ± 15 cm usikkerhet i antatt utstikk
+        f.projArea += proj;
+        f.area += f.hiddenArea;
+        const p2 = parts.find((x) => x.pid === f.part);
+        p2.area += f.hiddenArea; p2.projArea += proj;
+        p2.hiddenArea = (p2.hiddenArea || 0) + f.hiddenArea;
+      }
+    }
+    for (const p2 of parts) {
+      const m = splitMeta.get(p2.pid);
+      if (!m) continue;
+      const o = parts.find((x) => x.pid === m.other);
+      p2.split = { method: m.method, source: m.source, otherNo: o ? o.no : null };
+    }
 
     objectCells = 0;
     for (let i = 0; i < N; i++) if (roof[i] === 2) objectCells++;
     const planarShare = roofCells ? (roofCells - objectCells) / roofCells : 1;
     if (planarShare < 0.85) warnings.push(`${Math.round((1 - planarShare) * 100)} % av takflaten passer ikke på et plan (pipe, takterrasse, vegetasjon over taket e.l.). Arealet er tatt med, men kontroller i 3D-visningen.`);
     if (touchesBorder) warnings.push('Taket når kanten av datautsnittet – bygget kan være større enn analysert.');
-    if (mainPart && mainPart.clipped) warnings.push('Bygget deler tak med naboeiendommen. Bare delen innenfor eiendomsgrensen er målt.');
+    {
+      const mp = parts.find((p2) => p2.isMain);
+      const sm = mp && mp.split;
+      if (sm) {
+        const how = sm.method === 'flater' ? 'der takflatene til de to boligene møtes'
+          : sm.method === 'midt' ? 'midt i bygget (vinkelrett på mønet)'
+          : sm.method === 'adresser' ? 'midt mellom adressepunktene, vinkelrett på mønet'
+          : 'langs eiendomsgrensen, rettet inn etter bygget';
+        if (sm.source === 'samme-eiendom') warnings.push(`Flere boliger på samme tak og eiendom. Hele taket er tatt med; taket er delt ${how} hvis tilbudet bare gjelder én bolig – fjern krysset for den andre boligen.`);
+        else warnings.push(`Bygget deles med en annen bolig. Taket er delt ${how}. Kryss av for den andre delen for å ta med hele bygget.`);
+      } else if (parts.some((p2) => p2.kind === 'neighbor')) warnings.push('Naboens del av bygget har eget takplan og er ikke tatt med. Kryss av for den for å ta med hele bygget.');
+    }
     const meanRms = facets.length ? facets.reduce((t, f) => t + f.rms * f.nCells, 0) / facets.reduce((t, f) => t + f.nCells, 0) : NaN;
     if (meanRms > 0.15) warnings.push('Takflatene er ujevne i laserdata (høy planavvik). Helningen kan være mindre presis.');
 
@@ -2127,7 +2394,9 @@
     const mainTot = sum(sortedMain, 'area');
     for (const f of sortedMain) { acc += f.area; if (acc >= mainTot / 2) { mainPitch = f.pitch; break; } }
     const maxPitch = mainFacets.reduce((m, f) => Math.max(m, f.pitch), 0);
-    const perimeter = sum(edges, 'length');
+    const perimeter = edges.filter((e) => e.type !== 'skille').reduce((t, e) => t + e.length, 0);
+    const hiddenArea = sum(facets, 'hiddenArea');
+    const sigHidden = sum(facets, 'hiddenSig');
     let sigPitchTerm = 0;
     for (const f of facets) sigPitchTerm += Math.pow(f.area * Math.tan(f.pitch / DEG) * (f.sigPitch / DEG), 2);
     const sigEdge = perimeter * (base.edgeSigma || 0.05);
@@ -2135,7 +2404,7 @@
     const ref = parts.find((p2) => p2.isMain) || parts[0] || base.parts[0];
     return {
       selectedParts: parts.map((p2) => p2.no),
-      totalArea, projArea, sigArea: Math.sqrt(sigEdge * sigEdge + sigPitchTerm),
+      totalArea, projArea, sigArea: Math.sqrt(sigEdge * sigEdge + sigPitchTerm + sigHidden * sigHidden), hiddenArea,
       mainPitch, maxPitch, roofType: facets.length ? classify(mainFacets, lines, facets) : 'Ingen deler valgt',
       facets, mainCount: mainFacets.length, byDir, edges, lines, perimeter,
       eaveLength: sum(facets, 'eaveLength'), gableLength: sum(facets, 'gableLength'), topLength: sum(facets, 'topLength'),
