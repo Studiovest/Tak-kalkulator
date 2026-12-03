@@ -79,15 +79,23 @@ window.TAK_CONFIG = {
 ## Hvordan det regnes ut
 
 1. **Adresse → koordinat:** Kartverkets Adresse-API.
-2. **Eiendomsgrense:** Kartverkets Eiendom-API (matrikkelen) gir tomtegrensen for adressen. Bare tak innenfor eiendommen måles. Deler et bygg tak med naboeiendommen (tomannsbolig, rekkehus), kuttes taket ved grensen. Gul stiplet linje i kartet.
-3. **Bygningsomriss:** OpenStreetMap (Overpass API), når det finnes. Brukes bare til å finne hovedbygget; selve takkanten måles i laserdata, slik at utstikk kommer med.
-4. **Laserdata:** Kartverkets Høydedata – digital overflatemodell (DOM) i **0,25 m oppløsning** (reserve: 1 m), og terrengmodell (DTM) 1 m for bakkenivå.
-5. **Takflater:** For hver 25 × 25 cm-celle tilpasses et lokalt plan i to skalaer. Celler med lik normalvektor vokser sammen til takflater (regionvekst), med etterfølgende oppløsning av smale mellomflater langs møner, sammenslåing av koplanare flater og ny tilpasning med minste kvadraters metode på flatens indre celler.
-6. **Bygningsdeler:** Flater som møtes i møne, grat eller kilrenne hører til samme del. Et høydesprang (vegg mellom nivåer) skiller deler. Et skrått tak som drenerer ned mot en flat flate regnes som sprang, så en terrasse under takfoten blir egen del. Lave flate deler inntil huset og frittstående bygg er ikke med som standard.
-7. **Takkant:** Plasseres med subpiksel-presisjon der høyden faller til halvparten av takets lokale høyde over bakken (konturlinje, «marching squares»).
-8. **Areal per flate:** projisert areal ÷ cos(takvinkel). Retning korrigeres for meridiankonvergens (UTM → sann nord).
-9. **Kanter og linjer:** Takfot/gavl/toppkant fra flatens fallretning mot takkanten; møne/grat/kilrenne fra skjæringslinjen mellom naboflater.
-10. **Rette flater i kartet:** Flatene tegnes som polygoner med rette kanter. Grensen mellom to flater følger den eksakte skjæringslinjen mellom planene (møne, grat, kilrenne). Takkanten deles i strekk etter retning (flatens strøk/fall eller byggets hovedretning), og hvert strekk får én rett linje (minste kvadraters). Små hakk fra hull i laserdata, rekkverk eller trær rettes ut, og hjørnene legges der linjene krysser hverandre. Naboflater deler nøyaktig de samme kantene, så fargen fyller helt ut til linjene uten glipper. Takrenne-, gavl- og mønelengder måles på de samme rette kantene. Arealet beregnes fortsatt fra laserdata (cellene), og tegningen avviker typisk 1–3 % fra det.
+2. **Eiendomsgrense:** Kartverkets Eiendom-API (matrikkelen) gir tomtegrensen for adressen (gul stiplet linje i kartet). Bare tak på eiendommen måles. Går bare takutstikket over grensen, måles hele taket.
+3. **Tomannsbolig og rekkehus:** Eiendomsgrenser følger sjelden skilleveggen nøyaktig, så taket deles ved den mest sannsynlige skillelinjen (rosa prikket linje):
+   - Har de to boligene hver sine takflater, deles taket der flatene møtes.
+   - Er taket gjennomgående, brukes en rett linje vinkelrett på mønet. Ligger grensen innen 2 m fra midten av bygget, legges linjen midt i bygget.
+   - Ellers brukes eiendomsgrensen, rettet inn etter bygget.
+   - Står flere adresser på samme tak, deles det midt mellom adressepunktene.
+   
+   Den andre boligens del vises som egen del: kryss av for å ta med hele bygget. Er begge boligene på samme eiendom, er hele taket med som standard.
+4. **Bygningsomriss:** OpenStreetMap (Overpass API), når det finnes. Brukes bare til å finne hovedbygget; selve takkanten måles i laserdata, slik at utstikk kommer med.
+5. **Laserdata:** Kartverkets Høydedata – digital overflatemodell (DOM) i **0,25 m oppløsning** (reserve: 1 m), og terrengmodell (DTM) 1 m for bakkenivå.
+6. **Takflater:** For hver 25 × 25 cm-celle tilpasses et lokalt plan i to skalaer. Celler med lik normalvektor vokser sammen til takflater (regionvekst), med etterfølgende oppløsning av smale mellomflater langs møner, sammenslåing av koplanare flater og ny tilpasning med minste kvadraters metode på flatens indre celler.
+7. **Bygningsdeler:** Flater som møtes i møne, grat eller kilrenne hører til samme del. Et høydesprang (vegg mellom nivåer) skiller deler. Der planene ikke krysser hverandre mellom flatene, men det ene taket ligger over det andre på begge sider, er det et sprang (to møner i ulik høyde, eller et tak som går ut over et annet). Et skrått tak som drenerer ned mot en flat flate regnes som sprang, så en terrasse under takfoten blir egen del. Lave flate deler inntil huset og frittstående bygg er ikke med som standard.
+   - **Tak over tak:** Der et høyere tak går ut over et lavere tak i samme bygg, fortsetter det lave taket inn under utstikket. Den stripen ses ikke i laserdata. Den legges til som et anslag (50 cm ved takfot, 40 cm ved gavl, ± 15 cm) og vises under *Bygningsdeler* og *Kvalitet*.
+8. **Takkant:** Plasseres med subpiksel-presisjon der høyden faller til halvparten av takets lokale høyde over bakken (konturlinje, «marching squares»).
+9. **Areal per flate:** projisert areal ÷ cos(takvinkel). Retning korrigeres for meridiankonvergens (UTM → sann nord).
+10. **Kanter og linjer:** Takfot/gavl/toppkant fra flatens fallretning mot takkanten; møne/grat/kilrenne fra skjæringslinjen mellom naboflater.
+11. **Rette flater i kartet:** Flatene tegnes som polygoner med rette kanter. Grensen mellom to flater følger den eksakte skjæringslinjen mellom planene (møne, grat, kilrenne). Takkanten deles i strekk etter retning (flatens strøk/fall eller byggets hovedretning), og hvert strekk får én rett linje (minste kvadraters). Små hakk fra hull i laserdata, rekkverk eller trær rettes ut, og hjørnene legges der linjene krysser hverandre. Naboflater deler nøyaktig de samme kantene, så fargen fyller helt ut til linjene uten glipper. Takrenne-, gavl- og mønelengder måles på de samme rette kantene. Arealet beregnes fortsatt fra laserdata (cellene), og tegningen avviker typisk 1–3 % fra det.
 
 ### Nøyaktighet
 
