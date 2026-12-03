@@ -2013,6 +2013,7 @@
 
     // polygon per flate (for kart): rette kanter, felles kanter og hjørner med naboflatene
     let vec = null, vecLab = null, vecOcc = null;
+    const vegMask = new Uint8Array(N);
     {
       const fIdx = new Map(facets.map((f, k) => [f.id, k]));
       const lab = new Int32Array(N).fill(-1);
@@ -2021,9 +2022,11 @@
       try {
         cleanLabels(lab, w, h, res);
         // takkant dekket av noe høyere (trekrone over kanten, annet bygg): kantpunktet er ikke synlig
+        // Bare uplan vegetasjon (eller flater skilt ut som vegetasjon) regnes som dekke; høyere bygningsdeler
+        // og andre tak (plane) er ekte kanter.
         const occ = (iIn, iOut) => {
           const Tl = isFinite(hp[iIn]) ? Math.max(1.0, 0.5 * hp[iIn]) : T;
-          return isFinite(hgt[iOut]) && hgt[iOut] >= Tl && z[iOut] >= z[iIn] - 0.3;
+          return isFinite(hgt[iOut]) && hgt[iOut] >= Tl && z[iOut] >= z[iIn] - 0.3 && (label[iOut] < 0 || vegMask[iOut] === 1);
         };
         vecOcc = occ;
         vec = vectorizeFacets({ w, h, x0, y0, res, lab, planes: facets.map((f) => f.plane), partOf: facets.map((f) => f.part), frac: edgeFrac, occ });
@@ -2102,7 +2105,7 @@
         try {
           const vegIdx = new Set(facets.map((f, k) => (f.isVeg ? k : -1)).filter((k) => k >= 0));
           const lab2 = vecLab.slice();
-          for (let i = 0; i < N; i++) if (vegIdx.has(lab2[i])) lab2[i] = -1;
+          for (let i = 0; i < N; i++) if (vegIdx.has(lab2[i])) { lab2[i] = -1; vegMask[i] = 1; }
           const v2 = vectorizeFacets({ w, h, x0, y0, res, lab: lab2, planes: facets.map((f) => f.plane), partOf: facets.map((f) => f.part), frac: edgeFrac, occ: vecOcc });
           if (v2) {
             const cnt = new Float64Array(facets.length);
@@ -2130,6 +2133,7 @@
         let ins = 0;
         for (const rg of rings) if (pointInPoly(x, y, rg)) ins++;
         if (!(ins % 2)) continue;
+        if (label[i] >= 0) continue; // plan flate (bygningsdel, annet tak): ikke tre
         const zp = f.plane.a * (x - ox) + f.plane.b * (y - oy) + f.plane.c;
         const Tl = Math.max(1.0, 0.5 * (zp - ground[i]));
         if (isFinite(hgt[i]) && hgt[i] >= Tl && z[i] >= zp - 0.3) n++;
